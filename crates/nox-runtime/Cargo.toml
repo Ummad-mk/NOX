@@ -3,3 +3,9 @@ name = "nox-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+nox-core = { version = "0.1.0", path = "../nox-core" }
+nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
+nox-store = { version = "0.1.0", path = "../nox-store" }
+sysinfo = "0.40.5"

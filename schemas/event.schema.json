@@ -1,0 +1,1821 @@
+{
+  "$defs": {
+    "AdapterRunStatus": {
+      "enum": [
+        "produced",
+        "failed",
+        "timeout",
+        "crashed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "CheckPhase": {
+      "description": "Verification phase (NOX spec 2.4.1 `RunChecks.phase`).",
+      "enum": [
+        "pre_merge",
+        "post_rebase",
+        "integration",
+        "checkpoint"
+      ],
+      "type": "string"
+    },
+    "CheckStatus": {
+      "description": "Check result status (NOX spec 2.3.3).",
+      "enum": [
+        "pass",
+        "fail",
+        "error",
+        "timeout",
+        "skipped",
+        "flaky"
+      ],
+      "type": "string"
+    },
+    "EditFormat": {
+      "description": "Edit format (NOX spec 2.8/2.10).",
+      "enum": [
+        "whole_file",
+        "search_replace",
+        "unified_diff"
+      ],
+      "type": "string"
+    },
+    "EventPayload": {
+      "description": "Payload types are Rust enums with `#[serde(tag=\"kind\")]`; unknown future kinds\ndeserialize into `Unknown{raw}` and are skipped by the reducer (forward compatibility).",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "ProjectInitialized",
+              "type": "string"
+            },
+            "root_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "root_path"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "config_hash": {
+              "type": "string"
+            },
+            "goal": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "RunCreated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "goal",
+            "config_hash"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "DesignRequested",
+              "type": "string"
+            },
+            "planner_kind": {
+              "$ref": "#/$defs/PlannerKind"
+            },
+            "prompt_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "planner_kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "DesignReceived",
+              "type": "string"
+            },
+            "lint_errors": {
+              "items": true,
+              "type": "array"
+            },
+            "parsed_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "raw_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "lint_errors"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "design_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "DesignApproved",
+              "type": "string"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "design_version"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "design_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "DesignRejected",
+              "type": "string"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "design_version"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "base_commit": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "IntegrationProvisioned",
+              "type": "string"
+            },
+            "worktree": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "branch",
+            "worktree",
+            "base_commit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "StubsCommitted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "PlanRequested",
+              "type": "string"
+            },
+            "planner_kind": {
+              "$ref": "#/$defs/PlannerKind"
+            },
+            "prompt_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "planner_kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "PlanReceived",
+              "type": "string"
+            },
+            "lint_errors": {
+              "items": true,
+              "type": "array"
+            },
+            "parsed_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "raw_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "lint_errors"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "group_count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "PlanAccepted",
+              "type": "string"
+            },
+            "plan_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "task_count",
+            "group_count"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "card_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "TaskCreated",
+              "type": "string"
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "TaskReady",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "TaskBlocked",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "TaskUnblocked",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "candidates_k": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "edit_format": {
+              "$ref": "#/$defs/EditFormat"
+            },
+            "kind": {
+              "const": "ModelSelected",
+              "type": "string"
+            },
+            "level": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "reasons": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rng_seed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "model_id",
+            "level",
+            "edit_format",
+            "candidates_k",
+            "reasons",
+            "rng_seed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "LessonsFetched",
+              "type": "string"
+            },
+            "lesson_ids": {
+              "items": {
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "lesson_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "dropped_sections": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "est_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "included_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ContextBuilt",
+              "type": "string"
+            },
+            "prompt_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "est_tokens",
+            "included_files",
+            "dropped_sections"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "base_commit": {
+              "type": "string"
+            },
+            "executor_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "TaskDispatched",
+              "type": "string"
+            },
+            "resources_granted": true
+          },
+          "required": [
+            "kind",
+            "executor_id",
+            "resources_granted",
+            "base_commit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "base_commit": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "WorktreeCreated",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "branch",
+            "base_commit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "AttemptStarted",
+              "type": "string"
+            },
+            "level": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "prompt_hash": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "model_id",
+            "level",
+            "prompt_hash"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "AdapterProgress",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "AttemptFinished",
+              "type": "string"
+            },
+            "output_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/AdapterRunStatus"
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "diff_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "files_changed": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "DiffComputed",
+              "type": "string"
+            },
+            "lines_added": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "lines_removed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "files_changed",
+            "lines_added",
+            "lines_removed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "BoundaryViolation",
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "paths"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "check_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "CheckStarted",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/CheckPhase"
+            }
+          },
+          "required": [
+            "kind",
+            "check_id",
+            "phase"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "check_id": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "CheckFinished",
+              "type": "string"
+            },
+            "normalized_error_sig": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "output_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "phase": {
+              "$ref": "#/$defs/CheckPhase"
+            },
+            "status": {
+              "$ref": "#/$defs/CheckStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "check_id",
+            "phase",
+            "status",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "all_passed": {
+              "type": "boolean"
+            },
+            "failed_check_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ChecksFinished",
+              "type": "string"
+            },
+            "phase": {
+              "$ref": "#/$defs/CheckPhase"
+            },
+            "skipped_check_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "phase",
+            "all_passed",
+            "failed_check_ids",
+            "skipped_check_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "class": {
+              "$ref": "#/$defs/FailureClass"
+            },
+            "evidence_excerpt": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "FailureClassified",
+              "type": "string"
+            },
+            "signature": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "class",
+            "signature",
+            "evidence_excerpt"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "change": true,
+            "from_rung": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "LadderAdvanced",
+              "type": "string"
+            },
+            "to_rung": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "from_rung",
+            "to_rung",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "children": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "TaskSplit",
+              "type": "string"
+            },
+            "plan_patch_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "failure_report_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frozen_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ReplanRequested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "frozen_task_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "failure_report_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frozen_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ReplanApplied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "frozen_task_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "MergeQueued",
+              "type": "string"
+            },
+            "queue_position": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "queue_position"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "integration_head": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "MergeStarted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "integration_head"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "conflicting_files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "RebaseResult",
+              "type": "string"
+            },
+            "ok": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "ok",
+            "conflicting_files"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "MergeSucceeded",
+              "type": "string"
+            },
+            "new_head": {
+              "type": "string"
+            },
+            "old_head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "new_head",
+            "old_head"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "details_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "MergeFailed",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/MergeFailureReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "CheckpointPassed",
+              "type": "string"
+            },
+            "merged_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "merged_task_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "failed_check_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "CheckpointFailed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "failed_check_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "BisectStep",
+              "type": "string"
+            },
+            "verdict": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "verdict"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "culprit_commit": {
+              "type": "string"
+            },
+            "culprit_task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "BisectResult",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "culprit_commit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "invalidated_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "IntegrationReset",
+              "type": "string"
+            },
+            "requeued_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "to_commit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "to_commit",
+            "invalidated_task_ids",
+            "requeued_task_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cpu_load_pct": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "endpoints": true,
+            "free_ram_mb": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "ResourceSample",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "free_ram_mb",
+            "endpoints"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delay_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "BackoffScheduled",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "delay_ms",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "ModelCircuitOpened",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "model_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "ModelCircuitClosed",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "model_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "LessonRecorded",
+              "type": "string"
+            },
+            "lesson_id": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "signature": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "lesson_id",
+            "signature"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "RunPaused",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "RunResumed",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "RunAborted",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "RunFinished",
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "InvariantViolation",
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "machine",
+            "from",
+            "event",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "actual": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "IntegrationDiverged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "expected",
+            "actual"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "args": true,
+            "kind": {
+              "const": "UserCommand",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/UserCommandName"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "edge_kind": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "EdgeAdded",
+              "type": "string"
+            },
+            "other_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "other_id",
+            "edge_kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "files": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "ConflictDetected",
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "with_task_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "files",
+            "with_task_ids"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "LockAcquired",
+              "type": "string"
+            },
+            "locks": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "locks"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "LockReleased",
+              "type": "string"
+            },
+            "locks": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "locks"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "GrantIssued",
+              "type": "string"
+            },
+            "resources": true,
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "resources"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "GrantReleased",
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "check_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "excerpt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "RedValidated",
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "candidate": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "diff_lines": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "failed_checks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "CandidateScored",
+              "type": "string"
+            },
+            "passed_checks": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selected": {
+              "type": "boolean"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "attempt",
+            "candidate",
+            "passed_checks",
+            "failed_checks",
+            "diff_lines",
+            "selected"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempt": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "LessonUsed",
+              "type": "string"
+            },
+            "lesson_id": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id",
+            "attempt",
+            "lesson_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "issues": true,
+            "kind": {
+              "const": "CritiqueReceived",
+              "type": "string"
+            },
+            "patch_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request_id",
+            "issues"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "from": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "LevelAdapted",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "task_kind": {
+              "$ref": "#/$defs/TaskKind"
+            },
+            "to": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "model_id",
+            "task_kind",
+            "from",
+            "to",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forward compatibility: unknown future kinds; reducer skips.",
+          "properties": {
+            "kind": {
+              "const": "Unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FailureClass": {
+      "description": "Failure classes (NOX spec 2.11.1, exact).",
+      "enum": [
+        "SYNTAX",
+        "TYPE",
+        "TEST_ASSERT",
+        "IMPORT_MISSING",
+        "EDIT_APPLY_FAILED",
+        "CONTRACT_MISMATCH",
+        "CONTEXT_MISSING",
+        "TASK_TOO_LARGE",
+        "BOUNDARY_VIOLATION",
+        "INTEGRATION_FAILURE",
+        "ENV",
+        "TIMEOUT",
+        "OOM",
+        "INFRA",
+        "FLAKY",
+        "UNKNOWN"
+      ],
+      "type": "string"
+    },
+    "MergeFailureReason": {
+      "description": "`MergeFailed` reason.",
+      "enum": [
+        "conflict",
+        "post_rebase_check_failed",
+        "checks"
+      ],
+      "type": "string"
+    },
+    "PlannerKind": {
+      "description": "Planner kind (NOX spec 2.4.1 `CallPlanner.kind`).",
+      "oneOf": [
+        {
+          "enum": [
+            "design",
+            "decompose",
+            "replan",
+            "split",
+            "critique",
+            "diagnose"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "tests_repair",
+          "description": "Phase 7.",
+          "type": "string"
+        }
+      ]
+    },
+    "TaskKind": {
+      "description": "Task kinds (NOX spec 2.3.2).",
+      "enum": [
+        "implement",
+        "test",
+        "stub",
+        "config",
+        "refactor",
+        "docs"
+      ],
+      "type": "string"
+    },
+    "UserCommandName": {
+      "enum": [
+        "retry",
+        "abandon",
+        "set_level",
+        "pause",
+        "resume",
+        "approve",
+        "reject"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Event envelope (NOX spec 2.6). `seq` assigned by the store.",
+  "properties": {
+    "attempt": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "candidate": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "payload": {
+      "$ref": "#/$defs/EventPayload"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "seq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "task_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ts": {
+      "type": "string"
+    },
+    "v": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "seq",
+    "v",
+    "run_id",
+    "ts",
+    "payload"
+  ],
+  "title": "Event",
+  "type": "object"
+}

@@ -3,3 +3,6 @@ name = "nox-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+nox-protocol = { version = "0.1.0", path = "../nox-protocol" }

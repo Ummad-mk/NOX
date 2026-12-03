@@ -1,0 +1,89 @@
+# NOX configuration (nox.toml). Unknown keys are an error. Defaults shown; nothing here is bound to a
+# specific model or tool — use ANY model (kind=local|cloud) or ANY adapter. See docs/SPEC.md §2.8.
+# NOTE: `kind`, `adapter`, `mode`, `edit_format`, `read_write_overlap`, `post_merge_checks` values are enums; unknown key rejected.
+
+[planner]
+mode = "manual"                 # manual | api | local
+base_url = ""                   # OpenAI-compatible root for api/local, e.g. http://localhost:8080/v1
+model = ""
+api_key_env = "NOX_PLANNER_KEY" # name of env var; never store the key in the file
+approve_design = true
+approve_plan = false
+max_repair_rounds = 3
+critique_pass = false           # Phase 7
+
+[executor]
+adapter = "opencode"            # adapter id under adapters/ or path to binary; explicit argv override via adapter_cmd; ANY tool
+adapter_cmd = []
+default_timeout_s = 900
+
+[models]                         # at least one required before `nox run`; local OR cloud; ANY model
+# [[models.list]]
+# id = "local-8b"
+# kind = "local"                # local | cloud
+# endpoint = "http://localhost:8080/v1"
+# api_key_env = ""              # env var NAME; never store key
+# context_window_tokens = 8192
+# parallel_slots = 1            # >= 1
+# default_level = 4             # 1..=5
+# edit_format = "whole_file"    # whole_file | search_replace | unified_diff
+# rank = 1                      # higher = stronger; escalation order
+# ram_base_mb = 0
+# ram_per_1k_ctx_mb = 0
+# rpm_limit = 0                 # cloud; 0 = unlimited
+# tpm_limit = 0
+# daily_request_cap = 0
+
+[levels]
+mode = "auto"                   # auto | 1 | 2 | 3 | 4 | 5
+
+[limits]
+max_attempts_per_task = 6
+max_attempts_run = 150
+max_tasks = 400
+max_dependency_depth = 40
+max_split_depth = 2
+max_replans_per_run = 2
+large_diff_lines = 400
+cascade_abandon = false
+stall_timeout_s = 900
+
+[parallel]
+max_parallel_agents = 1         # raise only after calibration (Phase 8)
+max_parallel_checks = 1
+min_free_ram_mb = 2048
+read_write_overlap = "serialize" # serialize | allow_frozen
+starvation_ticks = 20
+conflict_requeue_limit = 3
+checkpoint_every_merges = 5
+post_merge_checks = "full"       # full | impacted (impacted requires Phase 5)
+reroute_after_ticks = 10         # Phase 8
+red_validation = true            # Phase 8/7
+
+[verification]
+run_all_checks = false
+flaky_rerun = 2
+allowed_programs = ["cargo","rustc","pytest","python","python3","pip","node","npm","npx","pnpm","yarn","tsc","eslint","go","mvn","gradle","javac","java","gcc","g++","clang","make","cmake","ruff","mypy","black","pylint","git"]
+default_check_timeout_s = 300
+red_validation = true            # Phase 7
+
+[search]
+candidates_default = 1
+candidates_max = 4
+budget_attempt_ms = 600000
+
+[security]
+network_for_checks = false
+local_only = false               # NOX itself only connects to loopback
+redact_secrets = true
+
+[lessons]
+enabled = true
+max_inject = 2
+min_success_ratio = 0.5
+
+[ui]
+tui_refresh_ms = 250
+
+[environment]
+setup_commands = []             # argv arrays run once on ENV failure; argv[0] must be allowed

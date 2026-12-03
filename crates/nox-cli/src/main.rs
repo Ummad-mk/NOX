@@ -1,3 +1,389 @@
+//! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines. Phase 1 skeleton.
+
+use clap::{Parser, Subcommand};
+use nox_runtime::{Config, Store};
+use std::path::PathBuf;
+use std::process::Command as SysCommand;
+
+// NOX exit codes (spec 2.9)
+pub const EX_OK: i32 = 0;
+pub const EX_UNEXPECTED: i32 = 1;
+pub const EX_USAGE: i32 = 2;
+pub const EX_VALIDATION: i32 = 3;
+pub const EX_UNRESOLVED: i32 = 4;
+pub const EX_WAITING: i32 = 5;
+pub const EX_TOOL_MISSING: i32 = 6;
+pub const EX_RESOURCE_GUARD: i32 = 7;
+pub const EX_INTERRUPTED: i32 = 130;
+
+#[derive(Parser)]
+#[command(name = "nox", version, about = "NOX — Neural Orchestration eXpert")]
+struct Cli {
+    /// project dir (default cwd)
+    #[arg(long, global = true, default_value = ".")]
+    project: PathBuf,
+    /// machine output: JSON Lines, no human text
+    #[arg(long, global = true)]
+    json: bool,
+    /// log level
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// disable color
+    #[arg(long, global = true)]
+    no_color: bool,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create `.nox/`, `nox.toml`, DB; verify git (offer `git init`).
+    Init {
+        /// run `git init` if not a git repo
+        #[arg(long)]
+        git_init: bool,
+    },
+    /// Check git, adapter, model endpoints, FTS5, free RAM, write permissions. PASS/WARN/FAIL.
+    Doctor,
+    /// Run/resume status. Shows "no run" if none.
+    Status {
+        #[arg(long)]
+        run: Option<i64>,
+    },
+    /// (later phases) execute plan; placeholder returns tool-missing.
+    Run,
+    /// Version info.
+    Version,
+}
+
+fn out(json: bool, obj: serde_json::Value, human: &str) {
+    if json {
+        println!("{}", obj);
+    } else {
+        println!("{human}");
+    }
+}
+
 fn main() {
-    println!("nox {}", env!("CARGO_PKG_VERSION"));
+    let cli = Cli::parse();
+    let code = real_main(cli);
+    std::process::exit(code);
+}
+
+fn real_main(cli: Cli) -> i32 {
+    let json = cli.json;
+    let project = std::fs::canonicalize(&cli.project).unwrap_or(cli.project.clone());
+    match cli.command.unwrap_or(Cmd::Status { run: None }) {
+        Cmd::Version => {
+            out(
+                json,
+                serde_json::json!({"type":"version","version":env!("CARGO_PKG_VERSION")}),
+                env!("CARGO_PKG_VERSION"),
+            );
+            EX_OK
+        }
+        Cmd::Init { git_init } => cmd_init(&project, json, git_init),
+        Cmd::Doctor => cmd_doctor(&project, json),
+        Cmd::Status { run } => cmd_status(&project, json, run),
+        Cmd::Run => {
+            eprintln!("nox run: not available in Phase 1 (execution lands in Phase 4)");
+            EX_TOOL_MISSING
+        }
+    }
+}
+
+const NOX_TOML_TEMPLATE: &str = include_str!("nox.toml.template");
+
+fn cmd_init(project: &std::path::Path, json: bool, git_init: bool) -> i32 {
+    // verify git present
+    if which("git").is_none() {
+        out(
+            json,
+            serde_json::json!({"type":"error","code":"TOOL_MISSING","message":"git not found"}),
+            "git not found (required external tool missing)",
+        );
+        return EX_TOOL_MISSING;
+    }
+    let in_git = git(project, &["rev-parse", "--is-inside-work-tree"])
+        .map(|o| o.trim() == "true")
+        .unwrap_or(false);
+    if !in_git {
+        if git_init {
+            let _ = git(project, &["init"]);
+        } else {
+            out(
+                json,
+                serde_json::json!({"type":"error","code":"NOT_GIT","message":"not a git repository; use --git-init"}),
+                "not a git repository (offer `git init` with --git-init)",
+            );
+            return EX_VALIDATION;
+        }
+    }
+
+    let nox_dir = project.join(".nox");
+    for d in [
+        "artifacts",
+        "worktrees",
+        "prompts",
+        "replies",
+        "reports",
+        "cache",
+    ] {
+        let _ = std::fs::create_dir_all(nox_dir.join(d));
+    }
+
+    // nox.toml (do not overwrite existing)
+    let toml_path = project.join("nox.toml");
+    if !toml_path.exists() {
+        let _ = nox_runtime::atomic_write(&toml_path, NOX_TOML_TEMPLATE.as_bytes());
+    }
+
+    // .gitignore add .nox/
+    let gi = project.join(".gitignore");
+    let mut content = std::fs::read_to_string(&gi).unwrap_or_default();
+    if !content
+        .lines()
+        .any(|l| l.trim() == ".nox/" || l.trim() == ".nox")
+    {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(".nox/\n");
+        let _ = nox_runtime::atomic_write(&gi, content.as_bytes());
+    }
+
+    // create DB
+    let db_path = nox_dir.join("nox.db");
+    match Store::open_writer(&db_path) {
+        Ok(mut store) => {
+            let _ = store.append(vec![nox_protocol::NewEvent {
+                run_id: 0,
+                ts: nox_runtime::nox_store::now_rfc3339_ms(),
+                task_id: None,
+                attempt: None,
+                candidate: None,
+                payload: nox_protocol::EventPayload::ProjectInitialized {
+                    root_path: project.display().to_string(),
+                },
+            }]);
+            store.flush().ok();
+        }
+        Err(e) => {
+            out(
+                json,
+                serde_json::json!({"type":"error","code":e.code(),"message":e.to_string()}),
+                &format!("failed to create DB: {e}"),
+            );
+            return EX_UNEXPECTED;
+        }
+    }
+
+    out(
+        json,
+        serde_json::json!({"type":"initialized","nox_dir":nox_dir.display().to_string(),"nox_toml":toml_path.display().to_string()}),
+        &format!("initialized .nox/ + nox.toml in {}", project.display()),
+    );
+    EX_OK
+}
+
+struct Check {
+    name: &'static str,
+    status: &'static str,
+    detail: String,
+}
+
+fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
+    let mut checks: Vec<Check> = Vec::new();
+
+    // git present + version
+    match git(project, &["--version"]) {
+        Some(v) => checks.push(Check {
+            name: "git_present",
+            status: "PASS",
+            detail: v.trim().into(),
+        }),
+        None => checks.push(Check {
+            name: "git_present",
+            status: "FAIL",
+            detail: "git not found".into(),
+        }),
+    }
+    // project is a git repo
+    let in_git = git(project, &["rev-parse", "--is-inside-work-tree"])
+        .map(|o| o.trim() == "true")
+        .unwrap_or(false);
+    checks.push(Check {
+        name: "git_repo",
+        status: if in_git { "PASS" } else { "FAIL" },
+        detail: format!("{}", project.display()),
+    });
+
+    // .nox writable
+    let nox_dir = project.join(".nox");
+    let writable = std::fs::create_dir_all(&nox_dir).is_ok() && {
+        let probe = nox_dir.join(".writetest");
+        let ok = std::fs::write(&probe, b"").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        ok
+    };
+    checks.push(Check {
+        name: "nox_writable",
+        status: if writable { "PASS" } else { "FAIL" },
+        detail: nox_dir.display().to_string(),
+    });
+
+    // FTS5 usable
+    let fts5 = nox_runtime::nox_store::fts5_available();
+    checks.push(Check {
+        name: "fts5",
+        status: if fts5 { "PASS" } else { "FAIL" },
+        detail: "rusqlite bundled + FTS5 (F2)".into(),
+    });
+
+    // free RAM >= min_free_ram_mb
+    let cfg = Config::load_project(project).unwrap_or_default();
+    let free = nox_runtime::free_ram_mb();
+    let min = cfg.parallel.min_free_ram_mb;
+    checks.push(Check {
+        name: "free_ram",
+        status: if free >= min { "PASS" } else { "WARN" },
+        detail: format!("free_ram_mb={free} min_free_ram_mb={min}"),
+    });
+
+    // adapter binary found (WARN)
+    let adapter = if cfg.executor.adapter_cmd.is_empty() {
+        cfg.executor.adapter.clone()
+    } else {
+        cfg.executor.adapter_cmd[0].clone()
+    };
+    let adapter_ok = which(&adapter).is_some() || std::path::Path::new(&adapter).exists();
+    checks.push(Check {
+        name: "adapter_binary",
+        status: if adapter_ok { "PASS" } else { "WARN" },
+        detail: format!("adapter={adapter} (no-lock-in; any tool)"),
+    });
+
+    // model endpoints reachable (timeout 2s; WARN in Phase 1)
+    if cfg.models.list.is_empty() {
+        checks.push(Check {
+            name: "model_endpoints",
+            status: "WARN",
+            detail: "no models configured".into(),
+        });
+    }
+    for m in &cfg.models.list {
+        let reachable = endpoint_reachable(&m.endpoint, 2);
+        checks.push(Check {
+            name: "model_endpoint",
+            status: if reachable { "PASS" } else { "WARN" },
+            detail: format!("{} {} reachable={reachable}", m.id, m.endpoint),
+        });
+    }
+
+    let any_fail = checks.iter().any(|c| c.status == "FAIL");
+    let json_checks: Vec<serde_json::Value> = checks
+        .iter()
+        .map(|c| serde_json::json!({"name":c.name,"status":c.status,"detail":c.detail}))
+        .collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"type":"doctor","checks":json_checks,"ok":!any_fail})
+        );
+    } else {
+        for c in &checks {
+            println!("{} {} — {}", c.status, c.name, c.detail);
+        }
+    }
+    if any_fail {
+        EX_TOOL_MISSING
+    } else {
+        EX_OK
+    }
+}
+
+fn cmd_status(project: &std::path::Path, json: bool, run: Option<i64>) -> i32 {
+    let db = project.join(".nox").join("nox.db");
+    if !db.exists() {
+        out(
+            json,
+            serde_json::json!({"type":"status","state":"no_run","message":"no run"}),
+            "no run",
+        );
+        return EX_OK;
+    }
+    match Store::open_readonly(&db) {
+        Ok(store) => {
+            let _ = run;
+            let events = store.event_count().unwrap_or(0);
+            out(
+                json,
+                serde_json::json!({"type":"status","state":"ok","events":events,"db":db.display().to_string()}),
+                &format!("no active run; events={events}"),
+            );
+            EX_OK
+        }
+        Err(e) => {
+            out(
+                json,
+                serde_json::json!({"type":"error","code":e.code(),"message":e.to_string()}),
+                &format!("{e}"),
+            );
+            EX_UNEXPECTED
+        }
+    }
+}
+
+// ---- helpers ----
+
+fn git(dir: &std::path::Path, args: &[&str]) -> Option<String> {
+    let out = SysCommand::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        None
+    }
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path) {
+        let base = dir.join(program);
+        if base.is_file() {
+            return Some(base);
+        }
+        for ext in &exts {
+            let cand = dir.join(format!("{program}{ext}"));
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn endpoint_reachable(endpoint: &str, timeout_s: u64) -> bool {
+    if endpoint.is_empty() {
+        return false;
+    }
+    let url = format!("{}/models", endpoint.trim_end_matches('/'));
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(std::time::Duration::from_secs(timeout_s)))
+            .build(),
+    );
+    agent.get(&url).call().map(|_| true).unwrap_or(false)
 }

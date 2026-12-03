@@ -3,3 +3,9 @@ name = "nox-testkit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+nox-core = { version = "0.1.0", path = "../nox-core" }
+nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
+nox-store = { version = "0.1.0", path = "../nox-store" }
+time = { version = "0.3.55", features = ["formatting", "std"] }
