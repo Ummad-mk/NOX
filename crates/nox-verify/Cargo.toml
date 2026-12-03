@@ -3,3 +3,8 @@ name = "nox-verify"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+nox-core = { version = "0.1.0", path = "../nox-core" }
+nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
+regex = "1.13.2"

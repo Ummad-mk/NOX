@@ -1,1 +1,296 @@
-//! nox-verify - placeholder (see NOX spec Section 1.6).
+//! nox-verify: check runner (command + file_exists; signature->skipped Phase4; O3 Phase5), tier order, fail-fast, flaky, allowlist, cwd jail.
+//! NOX not the model decides pass/fail. §2.3.3 + §2.12. nox-verify can't use nox-exec::proc (§1.6 same-rank); own minimal spawn.
+//! (Full 1MiB caps + tree-kill live in nox-exec::proc; wiring nox-verify->nox-exec is §1.6-forbidden; runtime composes both.)
+
+use nox_protocol::{Check, CheckStatus, OracleTier};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+pub struct CheckOutcome {
+    pub check_id: String,
+    pub status: CheckStatus,
+    pub duration_ms: u64,
+    pub output: String,
+}
+
+pub struct VerifyCfg<'a> {
+    pub worktree: &'a Path,
+    pub allowed_programs: &'a [String],
+    pub default_check_timeout_s: u64,
+    pub flaky_rerun: u32,
+    pub run_all_checks: bool,
+    // `verification.network_for_checks` etc handled by nox-exec sandbox; recorded.
+}
+
+/// Run checks sorted by tier ascending (O1 first); stop first fail/error/timeout unless run_all_checks.
+/// `signature` -> `skipped` (Phase 4; O3 in Phase 5). `file_exists`. `command` allowlist + cwd jail + argv-no-shell + timeout.
+pub fn run_checks(checks: &[Check], cfg: &VerifyCfg) -> Vec<CheckOutcome> {
+    let mut ordered: Vec<&Check> = checks.iter().collect();
+    ordered.sort_by_key(|c| c.tier());
+    let mut out = Vec::new();
+    for c in ordered {
+        let o = run_one(c, cfg);
+        let failed = matches!(
+            o.status,
+            CheckStatus::Fail | CheckStatus::Error | CheckStatus::Timeout
+        );
+        out.push(o);
+        if failed && !cfg.run_all_checks {
+            break;
+        } // fail-fast
+    }
+    out
+}
+
+fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
+    let id = c.id().to_string();
+    match c {
+        Check::FileExists { path, .. } => {
+            let safe = jail_path(cfg.worktree, path);
+            let status = if safe.map(|p| p.exists()).unwrap_or(false) {
+                CheckStatus::Pass
+            } else {
+                CheckStatus::Fail
+            };
+            CheckOutcome {
+                check_id: id,
+                status,
+                duration_ms: 0,
+                output: String::new(),
+            }
+        }
+        Check::Signature { .. } => CheckOutcome {
+            check_id: id,
+            status: CheckStatus::Skipped,
+            duration_ms: 0,
+            output: "O3 signature skipped (Phase 4; Phase 5)".into(),
+        },
+        Check::Command {
+            argv,
+            cwd,
+            timeout_s,
+            expect,
+            env,
+            ..
+        } => {
+            let start = Instant::now();
+            // command allowlist
+            if argv.is_empty() || !cfg.allowed_programs.iter().any(|p| p == &argv[0]) {
+                return CheckOutcome {
+                    check_id: id,
+                    status: CheckStatus::Error,
+                    duration_ms: 0,
+                    output: format!(
+                        "argv[0] `{}` not in checks.allowed_programs",
+                        argv.first().cloned().unwrap_or_default()
+                    ),
+                };
+            }
+            // cwd jail (relative to worktree; must not escape)
+            let cwd_path = match jail_path(cfg.worktree, cwd) {
+                Some(p) => p,
+                None => {
+                    return CheckOutcome {
+                        check_id: id,
+                        status: CheckStatus::Error,
+                        duration_ms: 0,
+                        output: "cwd escapes worktree".into(),
+                    }
+                }
+            };
+            let timeout = Duration::from_secs(
+                *timeout_s
+                    .max(&1)
+                    .min(&cfg.default_check_timeout_s.max(1))
+                    .max(&1),
+            );
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..]).current_dir(&cwd_path);
+            if let Some(envs) = env {
+                for (k, v) in envs {
+                    cmd.env(k, v);
+                }
+            }
+            let result = run_timeout(cmd, timeout);
+            let duration_ms = start.elapsed().as_millis() as u64;
+            let (code, output, timed_out, spawn_failed) = result;
+            let _ = spawn_failed;
+            // flaky rerun
+            let base_status = classify_cmd(
+                timed_out,
+                code,
+                &output,
+                expect.exit_code,
+                expect.stdout_regex.as_deref(),
+                expect.stderr_regex_absent.as_deref(),
+                spawn_failed,
+            );
+            if base_status == CheckStatus::Fail && cfg.flaky_rerun > 0 {
+                // rerun up to flaky_rerun; if any pass -> flaky
+                for _ in 0..cfg.flaky_rerun {
+                    let mut cmd2 = Command::new(&argv[0]);
+                    cmd2.args(&argv[1..]).current_dir(&cwd_path);
+                    if let Some(envs) = env {
+                        for (k, v) in envs {
+                            cmd2.env(k, v);
+                        }
+                    }
+                    let (code2, output2, to2, sf2) = run_timeout(cmd2, timeout);
+                    if classify_cmd(
+                        to2,
+                        code2,
+                        &output2,
+                        expect.exit_code,
+                        expect.stdout_regex.as_deref(),
+                        expect.stderr_regex_absent.as_deref(),
+                        sf2,
+                    ) == CheckStatus::Pass
+                    {
+                        return CheckOutcome {
+                            check_id: id,
+                            status: CheckStatus::Flaky,
+                            duration_ms,
+                            output,
+                        };
+                    }
+                }
+            }
+            CheckOutcome {
+                check_id: id,
+                status: base_status,
+                duration_ms,
+                output,
+            }
+        }
+    }
+}
+
+fn classify_cmd(
+    timed_out: bool,
+    code: Option<i32>,
+    output: &str,
+    expect_code: i32,
+    stdout_regex: Option<&str>,
+    stderr_absent: Option<&str>,
+    spawn_failed: bool,
+) -> CheckStatus {
+    if timed_out {
+        return CheckStatus::Timeout;
+    }
+    if spawn_failed {
+        return CheckStatus::Error;
+    } // could not run: missing program / spawn failure
+    let exit_ok = code == Some(expect_code);
+    let regex_ok = stdout_regex
+        .map(|re| regex_lite(output, re))
+        .unwrap_or(true);
+    let absent_ok = stderr_absent
+        .map(|re| !regex_lite(output, re))
+        .unwrap_or(true);
+    if exit_ok && regex_ok && absent_ok {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Fail
+    }
+}
+
+fn regex_lite(hay: &str, pat: &str) -> bool {
+    hay.contains(pat)
+        || regex::Regex::new(pat)
+            .map(|r| r.is_match(hay))
+            .unwrap_or(false)
+}
+
+fn run_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, String, bool, bool) {
+    use std::io::Read;
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return (None, String::new(), false, true),
+    };
+    let pid = child.id();
+    let mut outp = child.stdout.take().unwrap();
+    let mut errp = child.stderr.take().unwrap();
+    let oh = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = outp.read_to_end(&mut b);
+        b
+    });
+    let eh = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = errp.read_to_end(&mut b);
+        b
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    timed_out = true;
+                    kill(pid);
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break None,
+        }
+    };
+    let mut output = String::from_utf8_lossy(&oh.join().unwrap_or_default()).into_owned();
+    output.push_str(&String::from_utf8_lossy(&eh.join().unwrap_or_default()));
+    let code = if timed_out {
+        None
+    } else {
+        status.and_then(|s| s.code())
+    };
+    (code, output, timed_out, false)
+}
+
+fn kill(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+    }
+}
+
+/// Path jail: `path` relative to worktree; reject `..`/absolute escaping. (nox-core no I/O; here verify.)
+pub fn jail_path(worktree: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = rel.replace('\\', "/");
+    let p = Path::new(&rel);
+    if p.is_absolute() {
+        return None;
+    }
+    let mut cur = worktree.to_path_buf();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(c) => cur.push(c),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !cur.pop() || !cur.starts_with(worktree) {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if cur.starts_with(worktree) {
+        Some(cur)
+    } else {
+        None
+    }
+}
+
+pub fn tier_order(c: &[Check]) -> Vec<OracleTier> {
+    let mut v: Vec<_> = c.iter().map(|x| x.tier()).collect();
+    v.sort();
+    v
+}

@@ -1,4 +1,4 @@
-﻿//! `nox-exec::proc`: process runner (NOX spec Phase 4 + 2.12 + F7). Spawn argv (no shell), cwd/env,
+//! `nox-exec::proc`: process runner (NOX spec Phase 4 + 2.12 + F7). Spawn argv (no shell), cwd/env,
 //! capture stdout/stderr **1 MiB per-stream cap** (excess dropped + marker), timeout, **kill whole process tree (F7)**.
 //! Return `{status, exit_code, duration_ms, stdout_artifact?, stderr_artifact?}` (artifact writing left to nox-store).
 
@@ -184,4 +184,3 @@ fn spawn_failed() -> ProcOut {
         stderr_artifact: None,
     }
 }
-
