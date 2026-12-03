@@ -1,0 +1,11 @@
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax.cpp:1:9: error: cannot declare '::main' to be a global variable
+ int main( { return 0; }
+         ^
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax.cpp:1:13: error: expected primary-expression before 'return'
+ int main( { return 0; }
+             ^~~~~~
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax.cpp:1:13: error: expected '}' before 'return'
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax.cpp:1:13: error: expected ')' before 'return'
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax.cpp:1:23: error: expected declaration before '}' token
+ int main( { return 0; }
+                       ^

@@ -1,0 +1,3 @@
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/c/syntax.c:1:11: error: expected declaration specifiers or '...' before '{' token
+ int main( { return 0; }
+           ^

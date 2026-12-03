@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+.nox/
+dist/
+node_modules/
+.env
+*.pem
+id_rsa*
+
+**/target/
+desktop.ini

@@ -1,0 +1,7 @@
+C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\java\Syntax.java:1: error: illegal start of type
+public class Syntax { void f( { }
+                              ^
+C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\java\Syntax.java:1: error: reached end of file while parsing
+public class Syntax { void f( { }
+                                 ^
+2 errors

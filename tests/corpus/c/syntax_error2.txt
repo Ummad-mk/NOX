@@ -1,0 +1,4 @@
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/c/syntax2.c: In function 'main':
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/c/syntax2.c:1:24: error: expected expression before '}' token
+ int main(void){ return }
+                        ^

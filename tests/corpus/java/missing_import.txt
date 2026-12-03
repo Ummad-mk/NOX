@@ -1,0 +1,4 @@
+C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\java\Import.java:1: error: package NoxNoSuch does not exist
+public class Import { NoxNoSuch.Class x; }
+                               ^
+1 error

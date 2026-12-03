@@ -1,0 +1,12 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+___________________________________ test_x ____________________________________
+
+    def test_x():
+>       assert 1 == 2
+E       assert 1 == 2
+
+C:\Users\Thinkbook\AppData\Local\Temp\nox-corpus-scratch\python\test_failure.py:2: AssertionError
+=========================== short test summary info ===========================
+FAILED ::::Users::Thinkbook::AppData::Local::Temp::nox-corpus-scratch::python::test_failure.py::test_x
+1 failed in 0.10s

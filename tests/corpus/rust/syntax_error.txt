@@ -1,0 +1,8 @@
+error: expected expression, found `;`
+ --> C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/rust/syntax.rs:1:21
+  |
+1 | fn main() { let x = ; }
+  |                     ^ expected expression
+
+error: aborting due to 1 previous error
+

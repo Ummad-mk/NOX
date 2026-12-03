@@ -1,0 +1,4 @@
+C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\java\Type2.java:1: error: class T2 is public, should be declared in a file named T2.java
+public class T2 { public static void main(String[] a){ String s = null; s.length(); } }
+       ^
+1 error

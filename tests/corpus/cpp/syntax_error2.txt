@@ -1,0 +1,5 @@
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax2.cpp: In function 'int main()':
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax2.cpp:1:20: error: expected primary-expression before '}' token
+ int main(){ return }
+                    ^
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/syntax2.cpp:1:20: error: expected ';' before '}' token

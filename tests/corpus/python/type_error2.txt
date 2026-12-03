@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\python\type2.py", line 1, in <module>
+    x = 1 + "a"
+        ~~^~~~~
+TypeError: unsupported operand type(s) for +: 'int' and 'str'

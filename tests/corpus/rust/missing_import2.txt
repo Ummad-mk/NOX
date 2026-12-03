@@ -1,0 +1,9 @@
+error[E0432]: unresolved import `std::no_such_module`
+ --> C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/rust/import2.rs:1:10
+  |
+1 | use std::no_such_module::X;
+  |          ^^^^^^^^^^^^^^ could not find `no_such_module` in `std`
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0432`.

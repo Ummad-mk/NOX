@@ -1,0 +1,4 @@
+  File "<string>", line 1
+    x = 1\n\tbad indent
+          ^
+SyntaxError: unexpected character after line continuation character

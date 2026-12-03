@@ -1,0 +1,4 @@
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/type.cpp: In function 'int main()':
+C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/cpp/type.cpp:1:21: error: invalid conversion from 'const char*' to 'int' [-fpermissive]
+ int main(){ int x = "s"; return x; }
+                     ^~~

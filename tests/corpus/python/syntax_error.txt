@@ -1,0 +1,4 @@
+  File "C:\Users\THINKB~1\AppData\Local\Temp\nox-corpus-scratch\python\syntax.py", line 1
+    def f(:
+          ^
+SyntaxError: invalid syntax

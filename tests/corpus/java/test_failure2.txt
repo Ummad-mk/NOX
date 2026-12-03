@@ -1,0 +1,2 @@
+Exception in thread "main" java.lang.AssertionError: boom
+	at TF2.main(TF2.java:1)

@@ -1,0 +1,9 @@
+error[E0425]: cannot find value `undefined_var` in this scope
+ --> C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/rust/undefined.rs:1:28
+  |
+1 | fn main() { println!("{}", undefined_var); }
+  |                            ^^^^^^^^^^^^^ not found in this scope
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0425`.
