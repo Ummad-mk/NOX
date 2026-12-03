@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jsonschema = "0.64.1"
 nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
