@@ -507,6 +507,11 @@ dependencies = [
 [[package]]
 name = "nox-exec"
 version = "0.1.0"
+dependencies = [
+ "nox-protocol",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "nox-index"
@@ -515,6 +520,11 @@ version = "0.1.0"
 [[package]]
 name = "nox-intel"
 version = "0.1.0"
+dependencies = [
+ "nox-protocol",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "nox-protocol"
