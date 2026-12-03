@@ -50,8 +50,6 @@ enum Cmd {
         #[arg(long)]
         run: Option<i64>,
     },
-    /// (later phases) execute plan; placeholder returns tool-missing.
-    Run,
     /// Version info.
     Version,
 }
@@ -85,10 +83,6 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Init { git_init } => cmd_init(&project, json, git_init),
         Cmd::Doctor => cmd_doctor(&project, json),
         Cmd::Status { run } => cmd_status(&project, json, run),
-        Cmd::Run => {
-            eprintln!("nox run: not available in Phase 1 (execution lands in Phase 4)");
-            EX_TOOL_MISSING
-        }
     }
 }
 
