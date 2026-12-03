@@ -1,4 +1,4 @@
-#!/bin/sh
+﻿#!/bin/sh
 # Dependency-rule enforcement (NOX spec Section 1.6 + Phase 0).
 # Usage: check_deps.sh [repo_root]   (default: repo root = parent of scripts/)
 set -eu
@@ -33,7 +33,7 @@ for toml in "$CRATES"/*/Cargo.toml; do
     crate=$(grep -E '^name[[:space:]]*=' "$toml" | head -n1 | sed -E 's/^name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
     case "$crate" in
         nox-protocol) allowed="" ;;
-        nox-core) allowed="nox-protocol" ;;
+        nox-core) allowed="nox-protocol regex blake3 toml serde serde_json" ;;
         nox-store|nox-index|nox-exec|nox-verify|nox-intel) allowed="nox-protocol nox-core" ;;
         nox-runtime) allowed="nox-protocol nox-core nox-store nox-index nox-exec nox-verify nox-intel" ;;
         nox-cli|nox-tui) allowed="nox-runtime nox-protocol" ;;
@@ -55,3 +55,4 @@ if [ $fail -ne 0 ]; then
     exit 1
 fi
 echo "check_deps: OK"
+

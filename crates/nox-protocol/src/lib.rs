@@ -53,9 +53,10 @@ impl TaskStatus {
 }
 
 /// Run statuses (NOX spec 2.5.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
+    #[default]
     Created,
     Designing,
     AwaitingDesignApproval,
@@ -99,9 +100,10 @@ pub enum AttemptStatus {
 }
 
 /// Merge queue item status (NOX spec 2.5.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeQueueStatus {
+    #[default]
     Queued,
     Rebasing,
     Checking,
@@ -210,9 +212,10 @@ pub enum CheckPhase {
 }
 
 /// Edit format (NOX spec 2.8/2.10).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EditFormat {
+    #[default]
     WholeFile,
     SearchReplace,
     UnifiedDiff,

@@ -6,7 +6,7 @@ failures:
 
 ---- it_works stdout ----
 
-thread 'it_works' (31236) panicked at C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/rust/test_failure2.rs:2:17:
+thread 'it_works' (24756) panicked at C:/Users/THINKB~1/AppData/Local/Temp/nox-corpus-scratch/rust/test_failure2.rs:2:17:
 boom
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 

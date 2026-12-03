@@ -1,4 +1,19 @@
-//! nox-core: PURE reducer, DAG, plan linter, failure classifier, ladder, scheduler, merge-queue. No I/O. (NOX spec 1.6 + 2.4.)
+﻿//! nox-core: PURE reducer, DAG, plan linter, failure classifier, ladder, scheduler, merge-queue. No I/O. (NOX spec 1.6 + 2.4.)
 
-/// Re-export shared types (nox-core depends only on nox-protocol).
+pub mod classify;
+pub mod normalize;
+
+/// Re-export shared types (nox-core depends only on nox-protocol + non-I/O regex/blake3/toml/serde).
 pub use nox_protocol;
+
+pub mod design;
+pub mod globs;
+pub mod ladder;
+pub mod merge;
+pub mod plan;
+pub mod render;
+pub mod schedule;
+pub mod state;
+pub mod step;
+pub use state::State;
+pub use step::step;

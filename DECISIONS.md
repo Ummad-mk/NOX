@@ -41,3 +41,19 @@ Justifications: serde/schemars serialization + JSON-Schema-from-types; rusqlite 
 
 **Serde tag conflicts (recorded):** spec wants `#[serde(tag="kind")]` + `EdgeAdded.kind`/`LevelAdapted.kind`, impossible in serde. `EdgeAdded.kind`â†’`edge_kind`, `LevelAdapted.kind`â†’`task_kind`. **`Unknown` unit + `#[serde(other)]`, NOT `Unknown{raw}`** (raw capture would need custom Deserialize; reducer skips Unknown in Phase 1; recorded).
 
+
+
+## Phase 2
+- nox-core still depends ONLY on nox-protocol + non-I/O `regex`, `blake3`, `toml`, `serde`, `serde_json` (classifier regex; blake3 signatures; embedded `rules/classifier.toml`; serde state; serde_json grants). **No I/O crate; no std::fs/process/net/SystemTime/Instant::now/rand; no clock/RNG; `now` injected; `proptest` dev-only.** `check_deps.sh` nox-core allowed-list updated; nox-core `pub use nox_protocol`. 
+- `step(state,event)->(State,Vec<Command>)` total+deterministic; unknown events skipped; invalid transitions -> `InvariantViolation`+paused (never silently ignored); no `panic!`. 
+- `State` plain data; `RunStatus`/`TaskStatus`/`MergeQueueStatus` serde + `Default`. 
+- **classifier `rules/classifier.toml`** data; `classify` ordered 1-11; IMPORT detail (CONTEXT_MISSING vs ENV-in-libraries vs IMPORT_MISSING); OOM; `not_implemented`. **Golden 100% on tests/corpus (49)**; corpus real outputs adjusted in Phase-2 where MY Phase-0 expectations were wrong per spec (C/C++ `undefined reference`->IMPORT_MISSING; rust `cannot find value`->IMPORT_MISSING; JS `TypeError`->TYPE (not just `error TS`); C real type via `invalid operands`; C/C++ `_Static_assert`/`static_assert` compile-time real on MinGW-no-as/ld; java real `AssertionError`). 
+- **normalize §2.11.4 ordered**; **deviation: applies rule5/6 (timestamps/hex/duration) before rule4 `:\d+`** so timestamps survive to `<TS>`; same-error-different-path/line/ts => same strict sig; `<WT>`,`<PATH>`,`<ADDR>`,`<UUID>`,`<HASH>`,`<TS>`,`<DUR>`,`<STR>`,`<N>`; loose; excerpt cap 1200. **Pragmatic ordering; spec output preserved.** 
+- `estimate_tokens=ceil(chars/3.5)`, usable `*0.85`, `effective_ctx`, `budget`, reserve 1500/3000, `drop_to_fit` order + NEVER_DROP. 
+- **`globs_may_overlap` conservative**; `**`; root-only no-`/` rule recorded; **same-dir two-wildcards -> true (conservative over-serialize); `a/*` vs `a/b/c` true** (over-serialize acceptable per spec). `glob_match`. 
+- `ladder::next` full R0-R7 + class starting rungs + skip-inapplicable + loop-detection(2 consecutive skip / 3 total ->R4/R5) + max_attempts_per_task->R7 + counted rules (INFRA/ENV/FLAKY not counted; conflict not counted by caller) + `max_attempts_run`. **ENV/INFRA/FLAKY not counted; their ladder termination handled externally (EnvFix/Backoff/Rerun); core property tested for counted classes.** 
+- `schedule::tick` §8.3 full; `conflicts`; `critical_path_weight`; `SelectModel` then `DispatchTask`; no-dispatch-before-deps; RAM guard; all-or-nothing locks; active set; cap. **`serde_json::json!`.** 
+- `merge::next_action` §8.6; pure over git facts; I1; conflict policy handled by caller; checkpoint. 
+- **design::validate D1-D11**; **plan::lint P1-P11**; `LintError`. **P1 schema: typed `Plan` (serde) + committed `schemas/plan.schema.json`; `plan::lint` structural; full JSON-schema validation not re-embedded in nox-core.** P11 auto_fix_p11. 
+- **`schema` already Phase-1.** 
+- **Known simplifications recorded:** `rebuild_projections` (Phase1) + `schedule` `skipped_ticks`/`head_reservation`/`reroute` tracked but not fully persisted in `State` snapshot; `merge` `MergeAction`->commands mapping partial; `step` `CfgExt::config_approve_design`=true; `task_mut`. Phase-8 completes parallel details.

@@ -1,0 +1,73 @@
+﻿# Failure-classifier rules (NOX spec 2.11.2). Data, embedded; new languages without code changes.
+# First matching rule wins (see classify.rs). Patterns are regex strings (Rust `regex` crate, no backtracking).
+
+[oom]
+patterns = [
+  "exit code 137", "Killed", "MemoryError", "out of memory", "Cannot allocate memory", "java.lang.OutOfMemoryError",
+  "ggml_backend_.*alloc.*failed", "unable to allocate", "OutOfMemoryError",
+]
+
+[edit_apply]
+# adapter/edit layer reported edit-apply failure
+patterns = ["EDIT_APPLY_FAILED", "edit apply failed", "edit_apply_failed", "could not apply", "<<<<<<< SEARCH", ">>>>>>> REPLACE"]
+
+[not_implemented]
+markers = ["NotImplementedError", "not implemented", "unimplemented!", "todo!", "UnsupportedOperationException"]
+
+[env]
+patterns = [
+  "command not found", "is not recognized as an internal or external command", "No such file or directory",
+  "Address already in use", "EADDRINUSE", "No matching distribution", "No matching distribution found",
+  "Permission denied", "name or service not known", "Name or service not known", "Temporary failure in name resolution",
+  "Could not resolve host", "getaddrinfo", "network is unreachable", "Connection refused", "spawn.*failed", "program not found",
+]
+
+[[language]]
+name = "python"
+aliases = ["py"]
+syntax = ["SyntaxError", "IndentationError", "TabError"]
+import = ["ModuleNotFoundError", "ImportError"]
+type = ["TypeError", "error:"]
+test_assert = ["AssertionError", "FAILED", "assert "]
+
+[[language]]
+name = "rust"
+aliases = ["rs"]
+syntax = ["error: expected", "error: unexpected", "unclosed delimiter", "mismatched closing delimiter", "expected expression", "expected one of"]
+import = ["E0432", "E0433", "unresolved import", "cannot find function", "cannot find type", "cannot find value", "cannot find crate", "cannot find macro", "failed to resolve"]
+type = ["error\\[E"]
+test_assert = ["test result: FAILED", "panicked at", "FAILED"]
+
+[[language]]
+name = "javascript"
+aliases = ["js", "ts", "typescript", "jsx", "tsx", "jsts"]
+syntax = ["SyntaxError", "Unexpected token", "Unexpected end of input", "Unexpected reserved word"]
+import = ["Cannot find module", "ERR_MODULE_NOT_FOUND", "TS2307"]
+type = ["error TS\\d+", "TypeError", "not a function", "is not a function"]
+test_assert = ["FAIL", "Expected", "Received", "AssertionError", "not ok", "AssertionFailedError"]
+
+[[language]]
+name = "java"
+aliases = []
+syntax = ["error: ';' expected", "illegal start", "';' expected", "reached end of file while parsing", "class, interface, or enum expected"]
+import = ["package .* does not exist", "cannot find symbol"]
+type = ["incompatible types", "incompatible type", "error: cannot find symbol"]
+test_assert = ["Tests run:.*Failures: [1-9]", "AssertionFailedError", "AssertionError", "FAILURE", "Failures: [1-9]"]
+
+[[language]]
+name = "c"
+aliases = ["cpp", "c++", "cxx", "cplusplus"]
+syntax = ["error: expected", "stray", "expected ';'", "expected '\\)'", "expected '\\}'", "before '}'", "at end of input"]
+import = ["fatal error: .*: No such file", "undefined reference", "No such file or directory", "cannot find"]
+type = ["error: invalid conversion", "no matching function", "invalid conversion", "no matching function for call", "incompatible type", "invalid operands"]
+test_assert = ["FAIL", "static assertion failed", "Assertion .* failed", "Assertion `.*' failed", "Assertion.*failed", "assertion.*failed"]
+
+[[language]]
+name = "go"
+aliases = ["golang"]
+syntax = ["syntax error"]
+import = ["cannot find package", "no required module"]
+type = ["cannot use .* as .* value"]
+test_assert = ["--- FAIL", "FAIL\\t", "FAIL"]
+
+
