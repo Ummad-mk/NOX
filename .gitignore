@@ -3,3 +3,5 @@ target/
 .nox/
 .opencode/
 spikes/*/vendor/
+__pycache__/
+*.pyc
