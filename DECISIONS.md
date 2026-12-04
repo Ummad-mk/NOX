@@ -36,3 +36,8 @@ Format: `- YYYY-MM-DD â€” question â€” choice â€” reason`. Anything unspecified 
 ## Typo in source spec (recorded)
 - The spec Phase-0 rule says "Stop and **writae toa** `OPEN_QUESTIONS.md`" â€” read as "write to". 
 - `nox-core` rule says `std::time::SystemTime`/`Instant` usage forbidden; `check_deps.sh` greps `SystemTime` + `Instant::now`. (`std::time::Duration` is a pure value; allowed.)
+
+## Phase 1
+- 2026-12-04 — **serde kind tag vs payload kind field.** spec §2.6 says #[serde(tag="kind")] + EdgeAdded{...,kind,...} + LevelAdapted{...,kind,...}, which serde rejects (ariant field name 'kind' conflicts with internal tag). — **Rename payload fields edge_kind + 	ask_kind.** Conservative safe default; nothing else changed. Unknown{raw} fallback preserved. 
+ox-protocol Event/EventPayload/Command, exact FailureClass/*Status/Check*/TaskKind/EditFormat/PlannerKind, #[allow(non_camel_case_types)] on FailureClass. schemars 1.2.3 generated schemas/design.schema.json + schemas/plan.schema.json committed + drift test. serde 1.0.229 / serde_json 1.0.154. — offline cached; 
+ox/.cargo/config.toml vendor replacement **untracked**.
