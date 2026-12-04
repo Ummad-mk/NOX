@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  File "C:\Users\Thinkbook\AppData\Local\Temp\opencode\pyscratch\typeerror.py", line 1, in <module>
+    1 + 'x'
+    ~~^~~~~
+TypeError: unsupported operand type(s) for +: 'int' and 'str'

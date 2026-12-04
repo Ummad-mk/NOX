@@ -1,0 +1,1 @@
+AppData/Local/Temp/opencode/corpus/ts/syntax2.ts(1,11): error TS1109: Expression expected.

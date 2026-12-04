@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\missing_header.cpp:1:38: fatal error: nonexistent_header_xyz.hpp: No such file or directory
+ #include <nonexistent_header_xyz.hpp>
+                                      ^
+compilation terminated.

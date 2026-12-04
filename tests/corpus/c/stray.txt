@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\stray.c: In function 'main':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\stray.c:1:25: error: stray '@' in program
+ int main(void){ int x = @ 1; return 0; }
+                         ^

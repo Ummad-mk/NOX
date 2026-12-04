@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "C:\Users\Thinkbook\AppData\Local\Temp\opencode\pyscratch\modnotfound.py", line 1, in <module>
+    import nonexistent_pkg_xyz
+ModuleNotFoundError: No module named 'nonexistent_pkg_xyz'

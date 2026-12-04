@@ -1,0 +1,2 @@
+Exception in thread "main" java.lang.AssertionError: nope
+	at Assertion.main(Assertion.java:1)

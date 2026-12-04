@@ -1,0 +1,9 @@
+error[E0425]: cannot find function `foo` in this scope
+ --> C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\rs\e0425.rs:1:13
+  |
+1 | fn main() { foo(); }
+  |             ^^^ not found in this scope
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0425`.

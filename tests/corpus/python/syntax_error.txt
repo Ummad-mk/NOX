@@ -1,0 +1,4 @@
+  File "C:\Users\Thinkbook\AppData\Local\Temp\opencode\pyscratch\syntax.py", line 1
+    def broken(:
+               ^
+SyntaxError: invalid syntax

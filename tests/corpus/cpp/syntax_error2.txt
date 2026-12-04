@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\syntax2.cpp: In function 'int main()':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\syntax2.cpp:1:21: error: expected primary-expression before ';' token
+ int main(){ int x = ; return 0; }
+                     ^

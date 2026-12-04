@@ -1,0 +1,8 @@
+[package]
+name = "nox-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = "1"
+nox-store = { path = "../nox-store" }

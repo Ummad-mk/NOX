@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\java\MissingPkg.java:1: error: package com.nonexistent.pkg does not exist
+import com.nonexistent.pkg.X;
+                          ^
+1 error

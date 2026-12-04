@@ -1,0 +1,7 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\toomany.c: In function 'main':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\toomany.c:2:17: error: too many arguments to function 'f'
+ int main(void){ f(1); return 0; }
+                 ^
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\toomany.c:1:6: note: declared here
+ void f(void){}
+      ^

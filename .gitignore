@@ -1,0 +1,5 @@
+/target
+target/
+.nox/
+.opencode/
+spikes/*/vendor/

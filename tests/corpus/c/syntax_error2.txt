@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\syntax2.c: In function 'main':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\syntax2.c:1:25: error: expected expression before ';' token
+ int main(void){ int x = ; return 0; }
+                         ^

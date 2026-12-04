@@ -1,0 +1,14 @@
+error[E0432]: unresolved import `nonexistent_crate_xyz`
+ --> C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\rs\e0432.rs:1:5
+  |
+1 | use nonexistent_crate_xyz::foo;
+  |     ^^^^^^^^^^^^^^^^^^^^^ use of unresolved module or unlinked crate `nonexistent_crate_xyz`
+  |
+help: you might be missing a crate named `nonexistent_crate_xyz`, add it to your project and import it in your code
+  |
+1 + extern crate nonexistent_crate_xyz;
+  |
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0432`.

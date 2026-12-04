@@ -1,0 +1,7 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\conv3.cpp: In function 'int main()':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\conv3.cpp:2:16: error: too many arguments to function 'void f()'
+ int main(){ f(1); return 0; }
+                ^
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\cpp\conv3.cpp:1:6: note: declared here
+ void f(){}
+      ^

@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "C:\Users\Thinkbook\AppData\Local\Temp\opencode\pyscratch\importerror.py", line 1, in <module>
+    from os import nonexistent_thing_xyz
+ImportError: cannot import name 'nonexistent_thing_xyz' from 'os' (C:\Users\Thinkbook\AppData\Local\Programs\Python\Python314\Lib\os.py)

@@ -1,0 +1,1 @@
+AppData/Local/Temp/opencode/corpus/ts/syntax.ts(2,1): error TS1005: '}' expected.

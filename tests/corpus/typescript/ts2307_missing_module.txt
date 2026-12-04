@@ -1,0 +1,1 @@
+AppData/Local/Temp/opencode/corpus/ts/missing.ts(1,19): error TS2307: Cannot find module './nonexistent-module-xyz' or its corresponding type declarations.

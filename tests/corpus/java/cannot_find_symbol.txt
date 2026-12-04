@@ -1,0 +1,6 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\java\CannotFind.java:1: error: cannot find symbol
+public class CannotFind { public static void main(String[] a) { nonexistentMethod(); } }
+                                                                ^
+  symbol:   method nonexistentMethod()
+  location: class CannotFind
+1 error

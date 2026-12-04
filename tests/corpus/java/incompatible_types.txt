@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\java\Type.java:1: error: incompatible types: String cannot be converted to int
+public class Type { public static void main(String[] a) { int x = "s"; } }
+                                                                  ^
+1 error

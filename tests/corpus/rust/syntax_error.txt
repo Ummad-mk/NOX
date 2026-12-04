@@ -1,0 +1,10 @@
+error: this file contains an unclosed delimiter
+ --> C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\rs\syntax1.rs:1:14
+  |
+1 | fn main( { }
+  |        -    ^
+  |        |
+  |        unclosed delimiter
+
+error: aborting due to 1 previous error
+

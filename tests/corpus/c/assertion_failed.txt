@@ -1,0 +1,1 @@
+Assertion failed: 1==2, file C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\assert.c, line 2

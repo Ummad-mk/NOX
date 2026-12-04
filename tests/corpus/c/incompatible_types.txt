@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\type.c: In function 'main':
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus2\c\type.c:1:25: warning: initialization makes integer from pointer without a cast [-Wint-conversion]
+ int main(void){ int x = "s"; return 0; }
+                         ^~~

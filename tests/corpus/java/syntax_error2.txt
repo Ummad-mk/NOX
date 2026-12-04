@@ -1,0 +1,4 @@
+C:\Users\Thinkbook\AppData\Local\Temp\opencode\corpus\java\Illegal.java:1: error: illegal start of expression
+public class Illegal { public static void main(String[] a) { int x = ; } }
+                                                                     ^
+1 error
