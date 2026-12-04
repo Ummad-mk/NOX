@@ -5,3 +5,4 @@ target/
 spikes/*/vendor/
 __pycache__/
 *.pyc
+.cargo/

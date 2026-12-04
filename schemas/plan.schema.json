@@ -1,0 +1,386 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plan",
+  "description": "Plan JSON (spec 2.3.1).",
+  "type": "object",
+  "properties": {
+    "design_version": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Group"
+      }
+    },
+    "plan_version": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TaskCard"
+      }
+    }
+  },
+  "required": [
+    "plan_version",
+    "design_version",
+    "tasks",
+    "groups"
+  ],
+  "$defs": {
+    "Check": {
+      "description": "Check object (spec 2.3.3).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "$ref": "#/$defs/CommandCheck",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "signature"
+            }
+          },
+          "$ref": "#/$defs/SignatureCheck",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "file_exists"
+            }
+          },
+          "$ref": "#/$defs/FileExistsCheck",
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "CheckTier": {
+      "description": "Oracle tier for checks, O1 (cheapest) .. O7 (model review).",
+      "type": "string",
+      "enum": [
+        "O1",
+        "O2",
+        "O3",
+        "O4",
+        "O5",
+        "O6",
+        "O7"
+      ]
+    },
+    "CommandCheck": {
+      "type": "object",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string",
+          "default": "."
+        },
+        "env": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "expect": {
+          "$ref": "#/$defs/Expect"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/CheckTier"
+        },
+        "timeout_s": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 300,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "tier",
+        "argv",
+        "expect"
+      ]
+    },
+    "Example": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ]
+    },
+    "Expect": {
+      "type": "object",
+      "properties": {
+        "exit_code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "stderr_regex_absent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "stdout_regex": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "exit_code"
+      ]
+    },
+    "FileExistsCheck": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/CheckTier"
+        }
+      },
+      "required": [
+        "id",
+        "tier",
+        "path"
+      ]
+    },
+    "Group": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "integration_checks": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "task_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "task_ids"
+      ]
+    },
+    "SignatureCheck": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/CheckTier"
+        }
+      },
+      "required": [
+        "id",
+        "tier",
+        "contract"
+      ]
+    },
+    "TaskCard": {
+      "description": "Task card (spec 2.3.2).",
+      "type": "object",
+      "properties": {
+        "boundaries": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        },
+        "component": {
+          "type": "string"
+        },
+        "conflicts_with": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "contracts": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "depends_on": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "difficulty": {
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "est_context_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "examples": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Example"
+          }
+        },
+        "files_read": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "files_write": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "goal": {
+          "type": "string"
+        },
+        "hints": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TaskKind"
+        },
+        "locks": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "pitfalls": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "component",
+        "goal",
+        "files_write",
+        "checks",
+        "difficulty",
+        "est_context_tokens"
+      ]
+    },
+    "TaskKind": {
+      "description": "Task kind.",
+      "type": "string",
+      "enum": [
+        "implement",
+        "test",
+        "stub",
+        "config",
+        "refactor",
+        "docs"
+      ]
+    }
+  }
+}

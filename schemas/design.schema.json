@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Design",
+  "description": "Design JSON (spec 2.2).",
+  "type": "object",
+  "properties": {
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Acceptance"
+      }
+    },
+    "components": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Component"
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "contracts": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Contract"
+      }
+    },
+    "conventions": {
+      "$ref": "#/$defs/Conventions"
+    },
+    "design_version": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "layout": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "risks": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "stubs": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Stub"
+      }
+    },
+    "summary": {
+      "type": "string"
+    },
+    "tech": {
+      "$ref": "#/$defs/Tech"
+    },
+    "test_files": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TestFile"
+      }
+    }
+  },
+  "required": [
+    "design_version",
+    "summary",
+    "tech",
+    "conventions",
+    "acceptance"
+  ],
+  "$defs": {
+    "Acceptance": {
+      "type": "object",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "timeout_s": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 600,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "argv"
+      ]
+    },
+    "Component": {
+      "type": "object",
+      "properties": {
+        "depends_on": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "responsibility": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "responsibility"
+      ]
+    },
+    "Contract": {
+      "type": "object",
+      "properties": {
+        "behavior": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "file": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContractKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "request": {
+          "default": null
+        },
+        "response": {
+          "default": null
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "owner",
+        "name",
+        "file",
+        "signature",
+        "behavior"
+      ]
+    },
+    "ContractKind": {
+      "description": "Contract kind.",
+      "type": "string",
+      "enum": [
+        "function",
+        "class",
+        "api",
+        "data_model",
+        "cli",
+        "config",
+        "event"
+      ]
+    },
+    "Conventions": {
+      "type": "object",
+      "properties": {
+        "dates": {
+          "type": "string",
+          "default": ""
+        },
+        "errors": {
+          "type": "string",
+          "default": ""
+        },
+        "imports": {
+          "type": "string",
+          "default": ""
+        },
+        "logging": {
+          "type": "string",
+          "default": ""
+        },
+        "naming": {
+          "type": "string"
+        },
+        "other": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "naming"
+      ]
+    },
+    "Language": {
+      "description": "`tech.language`.",
+      "type": "string",
+      "enum": [
+        "python",
+        "rust",
+        "typescript",
+        "javascript",
+        "java",
+        "cpp",
+        "go",
+        "other"
+      ]
+    },
+    "PackageManager": {
+      "description": "`tech.package_manager`.",
+      "type": "string",
+      "enum": [
+        "pip",
+        "poetry",
+        "cargo",
+        "npm",
+        "pnpm",
+        "yarn",
+        "maven",
+        "gradle",
+        "none"
+      ]
+    },
+    "Stub": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ]
+    },
+    "Tech": {
+      "type": "object",
+      "properties": {
+        "build_commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "database": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "framework": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "impacted_test_argv": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        },
+        "language": {
+          "$ref": "#/$defs/Language"
+        },
+        "libraries": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "lint_commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "package_manager": {
+          "$ref": "#/$defs/PackageManager"
+        },
+        "test_runner": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "typecheck_commands": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "language",
+        "package_manager",
+        "test_runner"
+      ]
+    },
+    "TestFile": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ]
+    }
+  }
+}
