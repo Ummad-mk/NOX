@@ -22,6 +22,91 @@ pub struct Event {
     pub payload: EventPayload,
 }
 
+/// An event before it is persisted (no `seq` yet); `Store::append` assigns seqs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NewEvent {
+    pub v: u32,
+    pub run_id: i64,
+    pub ts: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    #[serde(default)]
+    pub candidate: Option<u32>,
+    pub payload: EventPayload,
+}
+
+/// Current event envelope version.
+pub const EVENT_VERSION: u32 = 1;
+
+impl NewEvent {
+    pub fn new(run_id: i64, ts: impl Into<String>, payload: EventPayload) -> Self {
+        Self {
+            v: EVENT_VERSION,
+            run_id,
+            ts: ts.into(),
+            task_id: None,
+            attempt: None,
+            candidate: None,
+            payload,
+        }
+    }
+
+    pub fn with_task(mut self, task_id: impl Into<String>) -> Self {
+        self.task_id = Some(task_id.into());
+        self
+    }
+
+    pub fn with_attempt(mut self, attempt: u32) -> Self {
+        self.attempt = Some(attempt);
+        self
+    }
+
+    pub fn with_candidate(mut self, candidate: u32) -> Self {
+        self.candidate = Some(candidate);
+        self
+    }
+
+    /// Envelope `kind`, derived from the payload's `kind` tag (or `raw.kind`).
+    pub fn kind(&self) -> String {
+        payload_kind(&self.payload)
+    }
+
+    pub fn into_event(self, seq: u64) -> Event {
+        Event {
+            seq,
+            v: self.v,
+            run_id: self.run_id,
+            ts: self.ts,
+            kind: payload_kind(&self.payload),
+            task_id: self.task_id,
+            attempt: self.attempt,
+            candidate: self.candidate,
+            payload: self.payload,
+        }
+    }
+}
+
+/// `kind` string of a payload, as stored in the `events.kind` column.
+pub fn payload_kind(payload: &EventPayload) -> String {
+    if let EventPayload::Unknown { raw } = payload {
+        return raw
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .unwrap_or("Unknown")
+            .to_string();
+    }
+    match serde_json::to_value(payload) {
+        Ok(v) => v
+            .get("kind")
+            .and_then(|k| k.as_str())
+            .unwrap_or("Unknown")
+            .to_string(),
+        Err(_) => "Unknown".to_string(),
+    }
+}
+
 /// Lint issue `{code, severity, task_ids, message}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LintIssue {
@@ -35,7 +120,7 @@ pub struct LintIssue {
 macro_rules! events {
     ( $( $v:ident { $( $f:ident : $t:ty ),* $(,)? } ),* $(,)? ) => {
         /// Payload enum, `#[serde(tag = "kind")]`; unknown kinds -> [`EventPayload::Unknown`].
-        #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+        #[derive(Debug, Clone, PartialEq, JsonSchema)]
         #[serde(tag = "kind")]
         pub enum EventPayload {
             $( $v { $( $f : $t ),* }, )*
@@ -43,9 +128,21 @@ macro_rules! events {
             Unknown { raw: serde_json::Value },
         }
 
-        #[derive(Deserialize)]
+        /// Serialize/deserialize mirror without the `Unknown` variant.
+        #[derive(Serialize, Deserialize)]
         #[serde(tag = "kind")]
         enum KnownPayload { $( $v { $( $f : $t ),* }, )* }
+
+        impl Serialize for EventPayload {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where S: serde::Serializer {
+                let repr = match self {
+                    $( EventPayload::$v { $( $f ),* } => KnownPayload::$v { $( $f: $f.clone() ),* }, )*
+                    EventPayload::Unknown { raw } => return raw.serialize(serializer),
+                };
+                repr.serialize(serializer)
+            }
+        }
 
         impl<'de> Deserialize<'de> for EventPayload {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>

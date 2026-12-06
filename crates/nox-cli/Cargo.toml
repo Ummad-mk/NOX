@@ -9,3 +9,9 @@ name = "nox"
 path = "src/main.rs"
 
 [dependencies]
+nox-protocol = { path = "../nox-protocol" }
+nox-runtime = { path = "../nox-runtime" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+serde_json = "1.0.154"

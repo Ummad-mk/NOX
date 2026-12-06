@@ -4,4 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+[[bin]]
+name = "crash-writer"
+path = "src/bin/crash-writer.rs"
+
 [dependencies]
+nox-protocol = { path = "../nox-protocol" }
+nox-store = { path = "../nox-store" }
+time = { version = "0.3.55", features = ["formatting"] }

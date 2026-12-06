@@ -41,3 +41,9 @@ Format: `- YYYY-MM-DD â€” question â€” choice â€” reason`. Anything unspecified 
 - 2026-12-04 — **serde kind tag vs payload kind field.** spec §2.6 says #[serde(tag="kind")] + EdgeAdded{...,kind,...} + LevelAdapted{...,kind,...}, which serde rejects (ariant field name 'kind' conflicts with internal tag). — **Rename payload fields edge_kind + 	ask_kind.** Conservative safe default; nothing else changed. Unknown{raw} fallback preserved. 
 ox-protocol Event/EventPayload/Command, exact FailureClass/*Status/Check*/TaskKind/EditFormat/PlannerKind, #[allow(non_camel_case_types)] on FailureClass. schemars 1.2.3 generated schemas/design.schema.json + schemas/plan.schema.json committed + drift test. serde 1.0.229 / serde_json 1.0.154. — offline cached; 
 ox/.cargo/config.toml vendor replacement **untracked**.
+
+### Phase 1 performance gates (release, Windows 11 laptop, 16 GB)
+- 2026-12-06 - **100k event append** 597 ms (gate 5 s) - batches of 500, WAL, one `flush()` at the end.
+- 2026-12-06 - **100k event read-back** 168 ms (gate 2 s) - `events_since` pages of 1000.
+- 2026-12-06 - **p99 durable single-event append** 3.03 ms (gate 5 ms), p50 1.73 ms - append + `flush()` (`wal_checkpoint(TRUNCATE)`); 500 samples after warm-up.
+- 2026-12-06 - **`nox doctor` severity policy** - FAIL only for Phase-1 hard requirements (git missing, not a git repo, `.nox/` not writable, FTS5 unusable); WARN for advisory findings (free RAM below `min_free_ram_mb`, unreachable model endpoint, adapter not found). Spec 2.12 requirement 7 names only endpoints and adapter as WARN; RAM is WARN because the resource guard itself lands later. Recorded as the conservative default.
