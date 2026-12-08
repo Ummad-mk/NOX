@@ -135,10 +135,8 @@ pub fn discard_worktree(root: &Path, path: &Path, delete_branch: Option<&str>) {
 }
 
 fn remove_locked(root: &Path, path: &Path, branch: Option<&str>) {
-    if path.exists() {
-        if git::worktree_remove(root, path, true).is_err() {
-            let _ = std::fs::remove_dir_all(path);
-        }
+    if path.exists() && git::worktree_remove(root, path, true).is_err() {
+        let _ = std::fs::remove_dir_all(path);
     }
     let _ = git::worktree_prune(root);
     if let Some(b) = branch {
