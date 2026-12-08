@@ -63,11 +63,18 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
         } else {
             cfg.executor.adapter_cmd.clone()
         };
+        let profile = if cfg.executor.adapter_cmd.is_empty()
+            && CLI_AGENT_PROFILES.contains(&cfg.executor.adapter.as_str())
+        {
+            cfg.executor.adapter.clone()
+        } else {
+            "custom".into()
+        };
         return vec![BackendSpec {
             id: "default".into(),
-            profile: "custom".into(),
+            profile,
             argv,
-            env_allow: vec![],
+            env_allow: profile_env(&cfg.executor.adapter),
             model: String::new(),
             slots: cfg.parallel.max_parallel_agents.max(1),
             timeout_s: default_timeout,
@@ -93,7 +100,10 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
                 id: b.id.clone(),
                 profile: b.profile.clone(),
                 argv,
-                env_allow: b.env.clone(),
+                env_allow: profile_env(&b.profile)
+                    .into_iter()
+                    .chain(b.env.iter().cloned())
+                    .collect(),
                 model: b.model.clone(),
                 slots: b.slots.max(1),
                 timeout_s: if b.timeout_s == 0 {
@@ -105,6 +115,49 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
             }
         })
         .collect()
+}
+
+/// Agent CLI a bundled profile drives (same overrides as `nox-cli-agent`).
+pub fn agent_binary(profile: &str) -> Option<String> {
+    let (var, default) = match profile {
+        "opencode" => ("NOX_OPENCODE_BIN", "opencode"),
+        "antigravity" => ("NOX_ANTIGRAVITY_BIN", "antigravity"),
+        "grok-build" => ("NOX_GROK_BIN", "grok"),
+        _ => return None,
+    };
+    Some(std::env::var(var).unwrap_or_else(|_| default.to_string()))
+}
+
+/// Environment a bundled profile always needs: the agent binary override and the agent CLI's own
+/// config/credential locations.
+fn profile_env(profile: &str) -> Vec<String> {
+    let bin = match profile {
+        "opencode" => "NOX_OPENCODE_BIN",
+        "antigravity" => "NOX_ANTIGRAVITY_BIN",
+        "grok-build" => "NOX_GROK_BIN",
+        _ => return vec![],
+    };
+    [
+        bin,
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// A path that exists, or a program name found on `PATH`.
+pub fn on_path(program: &str) -> bool {
+    let p = std::path::Path::new(program);
+    if p.components().count() > 1 {
+        return p.is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+        .unwrap_or(false)
 }
 
 pub fn kind_str(k: nox_protocol::TaskKind) -> String {

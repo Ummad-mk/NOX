@@ -1,0 +1,93 @@
+# Coding agents and subagents
+
+NOX runs every attempt through an adapter process that speaks the NOX adapter protocol
+(line-delimited JSON-RPC, see `crates/nox-protocol`). The bundled adapter `nox-cli-agent`
+drives a coding-agent CLI inside the attempt's own git worktree. NOX then decides the outcome
+from the diff and the checks, never from what the agent says.
+
+## Backends
+
+Each `[[agents.backends]]` entry is one pool of agents:
+
+```toml
+[[agents.backends]]
+id = "oc"              # also the scheduler key: `slots` attempts run here at once
+profile = "opencode"   # opencode | antigravity | grok-build | custom
+model = "openai/gpt-5" # passed as the CLI's model flag; empty → the CLI's default
+slots = 2
+kinds = ["implement", "refactor", "test"]   # empty → every task kind
+env = ["OPENAI_API_KEY"]                     # extra variables passed through
+
+[[agents.backends]]
+id = "gb"
+profile = "grok-build"
+slots = 1
+kinds = ["docs", "config"]
+```
+
+A ready task goes to the backend that accepts its kind and has the most free slots. Mixing
+several CLIs in one run therefore needs nothing more than several entries.
+
+| profile | command line | output |
+|---|---|---|
+| `opencode` | `opencode run --format json --auto [-m <model>] [--agent <subagent>] <prompt>` | JSON events → progress, final text, tokens |
+| `grok-build` | `grok --prompt <prompt> [--model <model>]` (unverified) | passed through as progress |
+| `antigravity` | `antigravity --prompt-file <file> [--model <model>]` (unverified) | passed through as progress |
+| `custom` | `--exec` required | passed through as progress |
+
+`NOX_OPENCODE_BIN`, `NOX_GROK_BIN` and `NOX_ANTIGRAVITY_BIN` replace the agent binary. Any profile's
+command line can be replaced with `--exec`, a JSON array whose placeholders are `{prompt}`,
+`{prompt_file}` (a temp file outside the worktree), `{model}`, `{agent}` and `{workdir}`. An
+element that is only an empty placeholder is dropped, together with a `--flag` right before it:
+
+```toml
+[[agents.backends]]
+id = "grok"
+profile = "grok-build"
+command = ["nox-cli-agent", "--profile", "grok-build",
+           "--exec", '["grok", "-p", "{prompt}", "--model", "{model}"]']
+```
+
+When the agent cannot work (binary missing, key expired, quota or credits exhausted, not logged
+in), the adapter answers with error `AGENT_ENV` and the task goes to `needs_human` immediately.
+Rate limits and unreachable providers are retried for free. `nox doctor` shows each backend,
+whether its agent CLI is on `PATH`, and the subagent charters.
+
+## Subagents (X-agents)
+
+[X-agents](https://github.com/Ummad-mk/X-agents) charters give each task kind a role prompt:
+
+```toml
+[subagents]
+enabled = true
+source = "https://github.com/Ummad-mk/X-agents"   # or a local directory
+implement = "modular-coder"   # also used for stub tasks
+refactor = "modular-coder"
+test = "test-writer"
+docs = "doc-writer"
+config = "devops"
+```
+
+`nox subagents --sync` clones or updates a git source into `.nox/cache/x-agents`; runs never touch
+the network for this. `nox subagents` shows the mapping and flags missing charters.
+
+- **OpenCode backends:** the charter is installed in the attempt worktree as
+  `.opencode/agent/nox-<name>.md` (`mode: primary`) and selected with `--agent nox-<name>`. It is
+  removed before NOX commits the attempt.
+- **Every other backend:** the charter text is placed at the top of the task prompt.
+
+## Live run
+
+Run this once a provider key works. It is the procedure for the open question "Live agent run
+BLOCKED by credentials" in `OPEN_QUESTIONS.md`.
+
+1. `opencode auth login` (or export the provider key and list it in the backend's `env`), then
+   `opencode run --format json "say ok"` must print a `text` event, not an `error` event.
+2. In a scratch git repo: `nox init`, set one `opencode` backend with `slots = 2`, then
+   `nox subagents --sync`. `nox doctor` should show PASS for `agent_cli` and `subagents`.
+3. `nox plan "<small goal with 2-3 independent files>"`, answer the planner prompts, `nox approve --yes`.
+4. `nox run`. Expect `dispatched` lines for two tasks at once, `merged` lines, a green final
+   checkpoint and exit 0. `.nox/reports/R1.md` lists the attempts and the backend per task.
+5. Review the integration branch (`git log nox/R1/integration`) and merge it yourself.
+
+Record the OpenCode version, the model, the wall time and the result in `docs/FACTS.md`.

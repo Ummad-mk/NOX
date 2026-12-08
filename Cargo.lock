@@ -1119,6 +1119,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nox-cli-agent"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nox-protocol",
+ "nox-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "nox-core"
 version = "0.1.0"
 dependencies = [

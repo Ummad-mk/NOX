@@ -299,6 +299,14 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     if cancelled() {
         return;
     }
+    // top-level directories created only for setup files (and whatever the agent puts there)
+    let scratch_dirs: Vec<String> = job
+        .setup_files
+        .iter()
+        .filter_map(|(rel, _)| rel.split('/').next().filter(|d| *d != rel.as_str()))
+        .filter(|d| !wt.path.join(d).exists())
+        .map(str::to_string)
+        .collect();
     for (rel, content) in &job.setup_files {
         let p = wt.path.join(rel);
         if let Some(d) = p.parent() {
@@ -410,6 +418,13 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
             ]);
             return;
         }
+        RunOutcome::RpcError(e) if e.code == rpc_error::AGENT_ENV => {
+            send(vec![
+                finished(AdapterRunStatus::Failed, &e.message),
+                failure(FailureClass::Env, "ENV:agent", &e.message),
+            ]);
+            return;
+        }
         RunOutcome::RpcError(e) => {
             let detail = format!("{} {}", e.code, e.message);
             send(vec![
@@ -432,6 +447,9 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     // NOX decides from the diff and the checks, never from the adapter's own status
     for (rel, _) in &job.setup_files {
         let _ = std::fs::remove_file(wt.path.join(rel));
+    }
+    for d in &scratch_dirs {
+        let _ = std::fs::remove_dir_all(wt.path.join(d));
     }
     match attempt::commit_attempt(&wt.path, &card.id, job.attempt) {
         Err(e) => {

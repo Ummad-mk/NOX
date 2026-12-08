@@ -184,6 +184,7 @@ struct Engine<'o> {
     artifacts: ArtifactStore,
     cfg: Config,
     backends: Vec<BackendSpec>,
+    charters: Vec<(nox_protocol::TaskKind, crate::subagents::Charter)>,
     run_id: i64,
     state: State,
     cards: BTreeMap<String, TaskCard>,
@@ -1010,7 +1011,28 @@ impl Engine<'_> {
                 evidence.trim()
             )
         });
-        let text = prompt::render_task_prompt(&card, None, context.as_deref());
+        let charter = self
+            .charters
+            .iter()
+            .find(|(k, _)| *k == card.kind)
+            .map(|(_, c)| c.clone());
+        let (setup_files, env, prompt_charter) = match &charter {
+            Some(c) if backend.profile == "opencode" => (
+                vec![(
+                    format!(
+                        "{}/{}.md",
+                        crate::subagents::OPENCODE_AGENT_DIR,
+                        c.opencode_agent_name()
+                    ),
+                    c.opencode_agent_file(),
+                )],
+                vec![("NOX_SUBAGENT".to_string(), c.opencode_agent_name())],
+                None,
+            ),
+            Some(c) => (vec![], vec![], Some(c.body.clone())),
+            None => (vec![], vec![], None),
+        };
+        let text = prompt::render_task_prompt(&card, prompt_charter.as_deref(), context.as_deref());
         let prompt_hash = self
             .artifacts
             .put(text.as_bytes(), "prompt")
@@ -1034,8 +1056,8 @@ impl Engine<'_> {
             prompt_hash,
             stall_timeout_s: self.cfg.limits.stall_timeout_s,
             checks: self.check_env.clone(),
-            setup_files: vec![],
-            env: vec![],
+            setup_files,
+            env,
             cancel: cancel.clone(),
             tx: self.tx.clone(),
         };
@@ -1760,6 +1782,7 @@ fn start(
             "no run yet; start one with `nox plan \"<goal>\"`",
         ));
     }
+    let charters = crate::subagents::resolve(root, &cfg);
     let core = core_config(&cfg, &backends);
     let loaded = load(&store, Some(&artifacts), run_id, core)
         .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
@@ -1835,6 +1858,7 @@ fn start(
         artifacts,
         cfg,
         backends,
+        charters,
         run_id,
         state: loaded.state,
         cards: loaded.cards,
@@ -1875,6 +1899,17 @@ fn start(
             names.join(", ")
         ),
     );
+    if !eng.charters.is_empty() {
+        let map: Vec<String> = eng
+            .charters
+            .iter()
+            .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.name))
+            .collect();
+        eng.line(
+            json!({"type":"subagents","charters":map}),
+            format!("subagents: {}", map.join(" ")),
+        );
+    }
     if status == RunStatus::Paused {
         let cmds = eng.emit(vec![(
             None,

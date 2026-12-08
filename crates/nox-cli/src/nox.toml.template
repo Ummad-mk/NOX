@@ -102,7 +102,7 @@ setup_commands = []             # argv arrays run once on ENV failure; argv[0] m
 
 [subagents]                      # role charters per task kind, e.g. https://github.com/Ummad-mk/X-agents
 enabled = true
-source = ""                     # local directory or git URL; synced to .nox/cache/x-agents
+source = "https://github.com/Ummad-mk/X-agents"  # local dir or git URL; `nox subagents --sync` → .nox/cache/x-agents
 implement = "modular-coder"
 refactor = "modular-coder"
 test = "test-writer"

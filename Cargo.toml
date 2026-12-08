@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
-exclude = ["spikes", "adapters"]
+members = ["crates/*", "adapters/cli-agent"]
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"

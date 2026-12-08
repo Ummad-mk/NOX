@@ -175,6 +175,10 @@ macOS has no `pipe2`, so Rust std creates a child's stdio pipes with `pipe()` an
 
 ---
 
+## F13 — OpenCode through `nox-cli-agent`: **VERIFIED protocol path; success path BLOCKED (credentials)**
+- 2026-12-08, OpenCode 2.2.5 (Homebrew, macOS). `nox-cli-agent --profile opencode` ran `opencode run --format json --auto "<prompt>"` in a scratch repo and answered the JSON-RPC exchange: `initialize` → capabilities; `run_task` → one `progress` notification (`error: This API key has expired…`) and JSON-RPC error `-32006` (`AGENT_ENV`), which NOX classifies as ENV / `needs_human`.
+- Observed OpenCode events on this host: `step_start`, `error` (`error.type = provider.auth`, `error.message`). `text` / `tool_use` / `step_finish` are parsed but not yet observed live (see OPEN_QUESTIONS).
+
 ## Failure corpus (Phase 0 deliverable)
 **Real tool outputs, not hand-written.** `scripts/gen_corpus.sh` (git-bash) regenerates. `tests/corpus/<lang>/<name>.txt` + `<name>.expected.json` (`{"class":…}`). 
 - Languages: **python (9), rust (8), js (8), java (8), c (8), cpp (8)**. ≥8 each; covering **SYNTAX · missing import · TYPE · TEST_ASSERT · missing program (ENV)** + extras. 

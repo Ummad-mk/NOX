@@ -95,6 +95,11 @@ enum Cmd {
     Abandon { task: String },
     /// Replay the event log and check it is deterministic and invariant-clean.
     Replay,
+    /// Show the task-kind → subagent charter mapping; `--sync` clones/pulls `[subagents] source`.
+    Subagents {
+        #[arg(long)]
+        sync: bool,
+    },
     /// Version info.
     Version,
 }
@@ -162,6 +167,9 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Retry { task } => print_report(json, &exec::task_command(&project, &task, true)),
         Cmd::Abandon { task } => print_report(json, &exec::task_command(&project, &task, false)),
         Cmd::Replay => print_report(json, &exec::replay(&project)),
+        Cmd::Subagents { sync } => {
+            print_report(json, &nox_runtime::subagents::command(&project, sync))
+        }
     }
 }
 
@@ -371,6 +379,15 @@ fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
         status: if adapter_ok { "PASS" } else { "WARN" },
         detail: format!("adapter={adapter} (no-lock-in; any tool)"),
     });
+
+    // backends, their agent CLIs, subagent charters (WARN)
+    for (name, status, detail) in nox_runtime::subagents::diagnose(project, &cfg) {
+        checks.push(Check {
+            name,
+            status,
+            detail,
+        });
+    }
 
     // model endpoints reachable (timeout 2s; WARN in Phase 1)
     if cfg.models.list.is_empty() {

@@ -8,6 +8,7 @@ pub mod exec;
 pub mod merge;
 pub mod planning;
 pub mod prompt;
+pub mod subagents;
 #[doc(hidden)]
 pub mod testing;
 pub mod worker;

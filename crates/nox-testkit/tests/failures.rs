@@ -182,6 +182,31 @@ fn missing_adapter_program_is_env_and_needs_a_human() {
 }
 
 #[test]
+fn agent_without_credentials_is_env_and_other_tasks_still_merge() {
+    let p = project("agentenv", &[]);
+    p.config(2, "");
+    p.script(json!({
+        "T1": [{"rpc_error": {"code": nox_protocol::rpc_error::AGENT_ENV, "message": "This API key has expired"}}],
+        "T2": [writes(0, &[("b.txt", "b")])],
+    }));
+    p.seed(vec![
+        task("T1", &["a.txt"], &[]),
+        task("T2", &["b.txt"], &[]),
+    ]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 4, "{lines:#?}");
+    let f = &of_type(&lines, "attempt_failed", "T1")[0];
+    assert_eq!(f["class"], "ENV");
+    assert_eq!(p.tasks()["T1"].0, "needs_human");
+    assert_eq!(p.tasks()["T2"].0, "done");
+    assert_eq!(
+        p.calls().iter().filter(|c| c.task == "T1").count(),
+        1,
+        "ENV is not retried"
+    );
+}
+
+#[test]
 fn calling_an_unfinished_stub_adds_a_dependency_without_counting() {
     // T2's check fails while lib.txt is still T1's stub; T1 is slow, so T2 finishes first
     let p = project("stub", &[("lib.txt", "raise NotImplementedError\n")]);

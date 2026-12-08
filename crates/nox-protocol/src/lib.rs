@@ -1117,6 +1117,9 @@ pub mod rpc_error {
     pub const WORKDIR_INVALID: i64 = -32003;
     pub const UNSUPPORTED_EDIT_FORMAT: i64 = -32004;
     pub const INTERNAL_ADAPTER_ERROR: i64 = -32005;
+    /// the agent behind the adapter cannot work here and will not recover by itself
+    /// (binary missing, credentials expired, quota or credits exhausted) → ENV
+    pub const AGENT_ENV: i64 = -32006;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
