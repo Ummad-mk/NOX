@@ -869,11 +869,18 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
                     },
                 )];
                 for (t, card) in plan.tasks.iter().zip(&cards) {
+                    let group_id = plan
+                        .groups
+                        .iter()
+                        .find(|g| g.task_ids.contains(&t.id))
+                        .map(|g| g.id.clone());
                     batch.push((
                         Some(t.id.clone()),
                         EventPayload::TaskCreated {
                             card_artifact: Some(card.clone()),
                             parent: None,
+                            card: Some(Box::new(t.clone())),
+                            group_id,
                         },
                     ));
                 }

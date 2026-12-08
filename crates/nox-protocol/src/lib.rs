@@ -555,6 +555,11 @@ pub enum EventPayload {
     TaskCreated {
         card_artifact: Option<ids::Hash>,
         parent: Option<ids::TaskId>,
+        /// the card itself, so the pure reducer knows deps/writes/locks without artifact I/O
+        #[serde(default)]
+        card: Option<Box<TaskCard>>,
+        #[serde(default)]
+        group_id: Option<String>,
     },
     TaskReady {
         reason: Option<String>,

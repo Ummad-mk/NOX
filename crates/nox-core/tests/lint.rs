@@ -338,6 +338,8 @@ fn arb_event() -> impl proptest::strategy::Strategy<Value = Event> {
             9 => EventPayload::TaskCreated {
                 card_artifact: None,
                 parent: None,
+                card: None,
+                group_id: None,
             },
             10 => EventPayload::Unknown,
             _ => EventPayload::RunPaused { reason: None },

@@ -18,6 +18,19 @@ pub struct State {
     pub merges_since_checkpoint: u32,
     pub attempts_run: u32,
     pub paused: bool,
+    /// merges since the last green checkpoint, in order (bisect + reset input, spec 8.7/8.8)
+    #[serde(default)]
+    pub merged: Vec<MergeRecord>,
+}
+
+/// One `MergeSucceeded` since the last green checkpoint.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MergeRecord {
+    pub task_id: String,
+    pub attempt: u32,
+    pub branch: String,
+    pub old_head: String,
+    pub new_head: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -60,6 +73,18 @@ pub struct TaskState {
     pub group_id: String,
     pub seq: u64,
     pub in_flight: Option<AttemptState>,
+    /// locks held since `LockAcquired` (released at enqueue or terminal outcome)
+    #[serde(default)]
+    pub locks_held: Vec<String>,
+    /// resources granted at dispatch (`GrantIssued`), released with the locks
+    #[serde(default)]
+    pub granted: bool,
+    /// consecutive INFRA failures (free restarts; capped to avoid livelock)
+    #[serde(default)]
+    pub infra_failures: u32,
+    /// hard `depends_on` edges added after repeated merge conflicts (spec 8.6 conflict policy)
+    #[serde(default)]
+    pub hard_edges: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +158,16 @@ pub struct CoreConfig {
     pub reroute_after_ticks: u32,
     pub starvation_ticks: u32,
     pub has_stronger_model: bool,
+    /// parallel slots per executor/model endpoint (spec 8.3 `endpoint_slot`); absent → 1
+    #[serde(default)]
+    pub endpoint_slots: BTreeMap<String, u32>,
+    /// consecutive INFRA failures of one task before `needs_human`
+    #[serde(default = "d_infra_limit")]
+    pub max_infra_failures: u32,
+}
+
+fn d_infra_limit() -> u32 {
+    3
 }
 
 impl Default for CoreConfig {
@@ -158,6 +193,8 @@ impl Default for CoreConfig {
             reroute_after_ticks: 10,
             starvation_ticks: 20,
             has_stronger_model: false,
+            endpoint_slots: BTreeMap::new(),
+            max_infra_failures: 3,
         }
     }
 }
@@ -185,6 +222,7 @@ impl State {
             merges_since_checkpoint: 0,
             attempts_run: 0,
             paused: false,
+            merged: vec![],
         }
     }
 }
@@ -220,10 +258,52 @@ impl TaskState {
             group_id: String::new(),
             seq: 0,
             in_flight: None,
+            locks_held: vec![],
+            granted: false,
+            infra_failures: 0,
+            hard_edges: 0,
         }
     }
+
+    /// Build from a plan card (`TaskCreated.card`).
+    pub fn from_card(card: &TaskCard, group_id: &str, seq: u64) -> TaskState {
+        let mut t = TaskState::new(
+            &card.id,
+            card.kind,
+            &card.component,
+            card.difficulty.clamp(1, 5),
+            card.depends_on.clone(),
+        );
+        t.conflicts_with = card.conflicts_with.clone();
+        t.files_write = card.files_write.clone();
+        t.files_read = card.files_read.clone();
+        t.locks = card.locks.clone();
+        t.contracts = card.contracts.clone();
+        t.group_id = group_id.to_string();
+        t.seq = seq;
+        t
+    }
+
+    /// Statuses that form the active set `A` (spec 8.2).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            TaskStatus::Running
+                | TaskStatus::Verifying
+                | TaskStatus::Verified
+                | TaskStatus::Queued
+                | TaskStatus::Merging
+        )
+    }
+
     pub fn ready(&self, tasks: &BTreeMap<String, TaskState>) -> bool {
-        self.status == TaskStatus::Ready
+        (self.status == TaskStatus::Ready
+            && self.depends_on.iter().all(|d| {
+                tasks
+                    .get(d)
+                    .map(|t| t.status == TaskStatus::Done)
+                    .unwrap_or(false)
+            }))
             || (self.status == TaskStatus::Pending
                 && self.depends_on.iter().all(|d| {
                     tasks

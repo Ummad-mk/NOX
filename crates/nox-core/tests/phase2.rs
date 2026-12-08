@@ -351,6 +351,8 @@ fn replay_identical_commands() {
                 EventPayload::TaskCreated {
                     card_artifact: None,
                     parent: None,
+                    card: None,
+                    group_id: None,
                 },
             );
             e.task_id = Some("T1".into());
