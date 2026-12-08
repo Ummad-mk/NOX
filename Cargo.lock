@@ -1198,8 +1198,11 @@ name = "nox-testkit"
 version = "0.1.0"
 dependencies = [
  "nox-core",
+ "nox-exec",
  "nox-protocol",
  "nox-store",
+ "serde",
+ "serde_json",
  "time",
 ]
 
