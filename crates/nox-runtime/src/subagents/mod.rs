@@ -18,7 +18,7 @@ pub mod resolve;
 pub mod source;
 
 pub use catalog::{Agent, Catalog, CommandDef, Diff, Skill};
-pub use resolve::{name_for, resolve, Resolved, KINDS};
+pub use resolve::{name_for, resolve, Pick, Resolved, KINDS};
 pub use source::{dir, read_lock, sync, Lock, CACHE_DIR, LOCK_FILE};
 
 use crate::exit::*;

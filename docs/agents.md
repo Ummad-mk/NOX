@@ -97,6 +97,20 @@ the run output); the task runs without a charter.
   removed before NOX commits the attempt.
 - **Every other backend:** the charter text is placed at the top of the task prompt.
 
+### Which agent a task gets
+
+1. `subagent` on the task card, when the plan names a catalog agent (the decompose prompt lists the
+   catalog's agents and skills in an `<agents>` block; a task may also add `skills`);
+2. the `[subagents]` mapping for the task's kind;
+3. the agent whose description and "Owns:" lines best match the task's kind, title, goal and steps
+   (so a new upstream agent is used without a config change);
+4. none.
+
+Unknown agent or skill names in a plan are lint warnings (`SUBAGENT_UNKNOWN`, `SKILL_UNKNOWN`); the
+task falls back to the next rule. Whenever a task has an agent, its prompt starts with a fixed
+"NOX task mode" paragraph that tells the agent to skip the roll-call, greeting and identity table
+X-agents charters ask for, and to just do the work.
+
 ### Provider switch: X-agents or the IDE's own agents
 
 ```toml

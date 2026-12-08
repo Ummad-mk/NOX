@@ -567,3 +567,116 @@ fn skills_installed_in_a_claude_style_dir_never_reach_the_integration_tree() {
     );
     assert_eq!(inst.missing_skills, ["nope"]);
 }
+
+/// A catalog with an agent no config maps: the planner (or a match) must be able to use it.
+fn catalog_with_new_agent(dir: &Path) {
+    upstream(dir);
+    std::fs::write(
+        dir.join("agents/frontend-builder.md"),
+        "---\ndescription: Builds React user interface components, pages and forms\n---\nYou are FRONTEND.\nOwns: login screens, dashboards\n- Skills: git-ops\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_planner_picks_a_catalog_agent_and_extra_skills() {
+    let p = project("subplanner", &[]);
+    catalog_with_new_agent(&p.dir.join("x-agents"));
+    p.config(1, "[subagents]\nsource = \"x-agents\"\n");
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])], "T2": [writes(0, &[("b.txt", "b")])]}));
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    t1.subagent = Some("frontend-builder".into());
+    t1.skills = vec!["clean-code".into()];
+    // a name the catalog does not have falls back to the kind mapping
+    let mut t2 = task("T2", &["b.txt"], &[]);
+    t2.subagent = Some("ghost".into());
+    let run = p.seed(vec![t1.clone(), t2.clone()]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let prompt = |t: &str| {
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-{t}-a1.md"))).unwrap()
+    };
+    let p1 = prompt("T1");
+    assert!(p1.starts_with("NOX task mode:"), "{p1}");
+    assert!(
+        p1.contains("You are FRONTEND.") && !p1.contains("MODULAR-CODER"),
+        "{p1}"
+    );
+    // the agent's own skill plus the task's extra one
+    assert!(
+        p1.contains("### git-ops") && p1.contains("### clean-code"),
+        "{p1}"
+    );
+    let p2 = prompt("T2");
+    assert!(p2.contains("You are MODULAR-CODER."), "{p2}");
+
+    let cfg = Config::load_project(&p.dir).unwrap();
+    let r = subagents::resolve(&p.dir, &cfg);
+    assert_eq!(
+        r.pick(&t1).map(|(a, w)| (a.id.as_str(), w)),
+        Some(("frontend-builder", subagents::Pick::Planner))
+    );
+    assert_eq!(
+        r.pick(&t2).map(|(a, w)| (a.id.as_str(), w)),
+        Some(("modular-coder", subagents::Pick::Config))
+    );
+    let mut t3 = task("T3", &["c.txt"], &[]);
+    t3.skills = vec!["nope".into()];
+    let lint = r.lint(&[t1, t2, t3]);
+    let codes: Vec<&str> = lint.iter().map(|(c, _, _)| c.as_str()).collect();
+    assert_eq!(codes, ["SUBAGENT_UNKNOWN", "SKILL_UNKNOWN"], "{lint:?}");
+    assert!(lint[0].2.contains("`ghost`"));
+}
+
+#[test]
+fn an_unmapped_kind_is_matched_against_agent_descriptions() {
+    let p = project("submatch", &[]);
+    catalog_with_new_agent(&p.dir.join("x-agents"));
+    p.config(
+        1,
+        "[subagents]\nsource = \"x-agents\"\nimplement = \"ghost\"\n",
+    );
+    let cfg = Config::load_project(&p.dir).unwrap();
+    let r = subagents::resolve(&p.dir, &cfg);
+    let mut ui = task("T1", &["src/Login.tsx"], &[]);
+    ui.title = "Login page".into();
+    ui.goal = "Build the React login form component with validation".into();
+    assert_eq!(
+        r.pick(&ui).map(|(a, w)| (a.id.as_str(), w)),
+        Some(("frontend-builder", subagents::Pick::Matched))
+    );
+    // too little overlap: no agent rather than a wrong one
+    let mut other = task("T2", &["x.py"], &[]);
+    other.title = "Parse invoices".into();
+    other.goal = "Parse PDF invoices into rows".into();
+    assert!(r.pick(&other).is_none());
+}
+
+#[test]
+fn the_decompose_prompt_lists_the_catalog() {
+    let p = project("subprompt2", &[]);
+    catalog_with_new_agent(&p.dir.join("x-agents"));
+    p.config(1, "[subagents]\nsource = \"x-agents\"\n");
+    let cfg = Config::load_project(&p.dir).unwrap();
+    let block = subagents::resolve(&p.dir, &cfg).planner_block(1).unwrap();
+    assert!(
+        block.starts_with("<agents>\n") && block.ends_with("</agents>\n"),
+        "{block}"
+    );
+    assert!(
+        block.contains("- frontend-builder: Builds React user interface"),
+        "{block}"
+    );
+    assert!(
+        block.contains("- clean-code: Keep functions small") && block.contains("… 1 more"),
+        "{block}"
+    );
+    let off = Config {
+        subagents: nox_runtime::nox_store::config::Subagents {
+            provider: "off".into(),
+            ..cfg.subagents.clone()
+        },
+        ..cfg.clone()
+    };
+    assert!(subagents::resolve(&p.dir, &off).planner_block(10).is_none());
+}

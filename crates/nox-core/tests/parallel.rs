@@ -62,6 +62,8 @@ fn card(i: usize, t: &SimTask) -> TaskCard {
         checks: vec![],
         difficulty: t.difficulty,
         est_context_tokens: 100,
+        subagent: None,
+        skills: vec![],
     }
 }
 

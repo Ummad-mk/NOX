@@ -1025,7 +1025,7 @@ impl Engine<'_> {
             &crate::subagents::install::Options {
                 skills: self.cfg.subagents.skills,
                 max_skills_tokens: self.cfg.subagents.max_skills_tokens,
-                extra_skills: &[],
+                extra_skills: &card.skills,
             },
         );
         let (setup_files, env) = (inst.setup_files, inst.env);

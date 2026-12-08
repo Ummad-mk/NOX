@@ -239,6 +239,8 @@ pub fn task(id: &str, writes: &[&str], deps: &[&str]) -> TaskCard {
             .collect(),
         difficulty: 2,
         est_context_tokens: 500,
+        subagent: None,
+        skills: vec![],
     }
 }
 

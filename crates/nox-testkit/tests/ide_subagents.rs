@@ -221,7 +221,7 @@ fn a_user_level_opencode_agent_is_selected_by_name_not_copied() {
         i.env,
         [("NOX_SUBAGENT".to_string(), "modular-coder".to_string())]
     );
-    assert!(i.preamble.is_none());
+    assert_eq!(i.preamble.as_deref(), Some(subagents::install::TASK_MODE));
     // `mode: subagent` cannot be selected with `opencode run --agent`: installed as primary
     let i = plan("test-writer", 0);
     assert_eq!(i.setup_files[0].0, ".opencode/agent/nox-test-writer.md");

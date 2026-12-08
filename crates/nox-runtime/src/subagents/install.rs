@@ -15,6 +15,13 @@ use crate::backends::BackendSpec;
 use std::fmt::Write;
 use std::path::Path;
 
+/// Placed before any agent text: X-agents charters open with a roll-call, a greeting and an
+/// identity table meant for chat sessions.
+pub const TASK_MODE: &str = "NOX task mode: you run non-interactively inside an automated pipeline. \
+Skip any roll-call, greeting, persona introduction or identity table your instructions describe, and \
+do not ask questions. Do the task below by editing files, then reply with one line saying what you \
+changed.";
+
 /// Rough token count (4 bytes per token), the same estimate the planner budget uses.
 pub fn tokens(s: &str) -> usize {
     s.len().div_ceil(4)
@@ -147,6 +154,9 @@ pub fn plan(
                 parts.push(note.trim_end().to_string());
             }
         }
+    }
+    if agent.is_some() {
+        parts.insert(0, TASK_MODE.to_string());
     }
     if !parts.is_empty() {
         out.preamble = Some(parts.join("\n\n"));

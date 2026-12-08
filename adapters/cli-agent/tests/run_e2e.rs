@@ -51,6 +51,8 @@ fn card(id: &str, kind: TaskKind, file: &str) -> TaskCard {
         }],
         difficulty: 2,
         est_context_tokens: 500,
+        subagent: None,
+        skills: vec![],
     }
 }
 
