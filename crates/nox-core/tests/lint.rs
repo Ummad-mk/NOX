@@ -172,8 +172,6 @@ fn task(id: &str, kind: TaskKind, files_write: Vec<String>) -> TaskCard {
         }],
         difficulty: 2,
         est_context_tokens: 100,
-        subagent: None,
-        skills: vec![],
     }
 }
 

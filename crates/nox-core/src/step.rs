@@ -268,14 +268,9 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 }
             }
         }
-        EventPayload::GrantIssued { task_id, resources } => {
+        EventPayload::GrantIssued { task_id, .. } => {
             if let Some(t) = s.tasks.get_mut(task_id) {
                 t.granted = true;
-                t.granted_ram_mb = resources
-                    .get("ram_mb")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                t.grant_seq = event.seq;
             }
         }
         EventPayload::LockAcquired { task_id, locks } => {
@@ -748,7 +743,6 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             ..
         } => {
             s.resource_snapshot.free_ram_mb = *free_ram_mb;
-            s.resource_snapshot.sample_seq = event.seq;
             s.resource_snapshot.cpu_load_pct = *cpu_load_pct;
         }
         EventPayload::ModelCircuitOpened { .. } | EventPayload::ModelCircuitClosed { .. } => {}

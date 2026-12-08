@@ -213,8 +213,6 @@ fn dummy_task() -> TaskCard {
         checks: vec![],
         difficulty: 1,
         est_context_tokens: 100,
-        subagent: None,
-        skills: vec![],
     }
 }
 

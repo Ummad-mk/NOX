@@ -6,8 +6,6 @@
 //!   merge of every task it vouches for (a checkpoint may verify a head that later merges passed).
 //! - I2: no `TaskDispatched` while a dependency is not `done`.
 //! - I3: no task becomes active (dispatch, grant, locks) while a conflicting task is active (8.2).
-//! - I5: a grant keeps active grants ≤ cap and ≤ the endpoint's slots, and its `ram_mb` fits:
-//!   `available_ram − ram_mb ≥ min_free_ram_mb` (8.3 ledger).
 //! - I4: merges are serial: each `MergeSucceeded.old_head` is the previous head (or reset target).
 //! - I8: right after `IntegrationReset`, no `done` task depends on a non-`done` task.
 //! - I9: folding the log twice gives the same states and commands.
@@ -105,50 +103,7 @@ pub fn check(initial: &State, events: &[Event]) -> Vec<Violation> {
                     );
                 }
             }
-            EventPayload::GrantIssued { resources, .. } => {
-                let endpoint = resources
-                    .get("endpoint")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let ram = resources
-                    .get("ram_mb")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let cap = s
-                    .config
-                    .max_parallel_agents
-                    .min(s.run.dynamic_cap.max(1))
-                    .max(1) as usize;
-                let active = s.tasks.values().filter(|t| t.granted).count();
-                if active + 1 > cap {
-                    add(
-                        "I5",
-                        e.seq,
-                        format!("{task} granted with {active} grant(s) active, cap {cap}"),
-                    );
-                }
-                let slots = s.config.endpoint_slots.get(endpoint).copied().unwrap_or(1) as usize;
-                let on_endpoint = crate::ledger::active_grants(&s, endpoint);
-                if on_endpoint + 1 > slots {
-                    add(
-                        "I5",
-                        e.seq,
-                        format!("{task} granted on {endpoint} with {on_endpoint} of {slots} slot(s) in use"),
-                    );
-                }
-                if !crate::ledger::ram_fits(&s, 0, ram) {
-                    add(
-                        "I5",
-                        e.seq,
-                        format!(
-                            "{task} granted {ram} MB with {} MB available, floor {} MB",
-                            crate::ledger::available_ram(&s),
-                            s.config.min_free_ram_mb
-                        ),
-                    );
-                }
-            }
-            EventPayload::LockAcquired { .. } => {}
+            EventPayload::GrantIssued { .. } | EventPayload::LockAcquired { .. } => {}
             EventPayload::ChecksFinished { all_passed, .. } => {
                 if let Some(a) = e.attempt {
                     last_checks.insert((task.clone(), a), *all_passed);

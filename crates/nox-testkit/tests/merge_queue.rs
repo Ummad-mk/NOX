@@ -26,8 +26,6 @@ fn ctx(p: &Proj, run: i64) -> MergeCtx {
             run_all_checks: false,
             sem: Arc::new(Semaphore::new(1)),
             artifacts_dir: p.dir.join(".nox/artifacts"),
-            min_free_ram_mb: 0,
-            ram_wait_max: std::time::Duration::from_secs(1),
         },
         tx: std::sync::mpsc::channel().0,
     }

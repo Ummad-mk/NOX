@@ -138,10 +138,7 @@ impl Proj {
         let mut lines = Vec::new();
         let code = nox_runtime::exec::run(
             &self.dir,
-            &nox_runtime::exec::RunOpts {
-                max_parallel,
-                ..Default::default()
-            },
+            &nox_runtime::exec::RunOpts { max_parallel },
             resume,
             &mut |l| lines.push(l.json.clone()),
         );
@@ -239,8 +236,6 @@ pub fn task(id: &str, writes: &[&str], deps: &[&str]) -> TaskCard {
             .collect(),
         difficulty: 2,
         est_context_tokens: 500,
-        subagent: None,
-        skills: vec![],
     }
 }
 

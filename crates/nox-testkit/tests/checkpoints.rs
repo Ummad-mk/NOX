@@ -18,7 +18,7 @@ fn child_runner() {
     };
     let code = nox_runtime::exec::run(
         std::path::Path::new(&dir),
-        &nox_runtime::exec::RunOpts::default(),
+        &nox_runtime::exec::RunOpts { max_parallel: None },
         false,
         &mut |l| println!("{}", l.json),
     );

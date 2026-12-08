@@ -366,8 +366,6 @@ pub fn for_task(
         checks: vec![],
         difficulty: t.difficulty,
         est_context_tokens: 0,
-        subagent: None,
-        skills: vec![],
     };
     let d = next(&state, class, signature, &card, &cfg);
     let wanted = d.rung;

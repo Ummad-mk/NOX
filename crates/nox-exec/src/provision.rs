@@ -147,7 +147,15 @@ pub fn provision_branch(
         git::rev_parse(project_root, base_ref)?
     };
 
-    ensure_integration_checkout(project_root, &worktree, &branch, Some(&base_commit))?;
+    if !worktree.join(".git").exists() {
+        // stale registration (directory deleted) must not block re-adding
+        git::worktree_prune(project_root)?;
+        if branch_exists {
+            git::worktree_add(project_root, &worktree, &branch, false, "")?;
+        } else {
+            git::worktree_add(project_root, &worktree, &branch, true, &base_commit)?;
+        }
+    }
     Ok(IntegrationBranch {
         branch,
         worktree,
@@ -196,44 +204,6 @@ pub fn commit_scaffold(
 }
 
 /// Both steps in one call (used where no event needs to be recorded in between).
-/// Put the shared integration worktree on `branch` (every run has its own integration branch, so
-/// a later run, or resuming an earlier one, must switch it). A missing branch is created at
-/// `create_at`. The worktree only ever holds NOX commits, so switching discards nothing.
-pub fn ensure_integration_checkout(
-    project_root: &Path,
-    worktree: &Path,
-    branch: &str,
-    create_at: Option<&str>,
-) -> Result<(), ProvisionError> {
-    let exists = git::branch_exists(project_root, branch);
-    if !worktree.join(".git").exists() {
-        // stale registration (directory deleted) must not block re-adding
-        git::worktree_prune(project_root)?;
-        match create_at {
-            Some(base) if !exists => git::worktree_add(project_root, worktree, branch, true, base)?,
-            _ => git::worktree_add(project_root, worktree, branch, false, "")?,
-        };
-        return Ok(());
-    }
-    let current = git::run(worktree, &["symbolic-ref", "--short", "-q", "HEAD"])?;
-    if current.stdout.trim() == branch {
-        return Ok(());
-    }
-    let out = match create_at {
-        Some(base) if !exists => git::run(worktree, &["checkout", "-q", "-f", "-b", branch, base])?,
-        _ => git::run(worktree, &["checkout", "-q", "-f", branch])?,
-    };
-    if !out.ok() {
-        return Err(ProvisionError::Git(git::GitError::NonZero {
-            cmd: format!("git checkout {branch}"),
-            exit_code: out.exit_code,
-            stdout: out.stdout,
-            stderr: out.stderr,
-        }));
-    }
-    Ok(())
-}
-
 pub fn provision_integration(
     project_root: &Path,
     run_id: i64,

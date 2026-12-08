@@ -444,12 +444,6 @@ pub struct TaskCard {
     pub checks: Vec<Check>,
     pub difficulty: u8, // 1..=5
     pub est_context_tokens: u64,
-    /// agent for this task, an id from the catalog given to the planner; absent → NOX picks
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent: Option<String>,
-    /// extra skills for this task (catalog ids), on top of the agent's own
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

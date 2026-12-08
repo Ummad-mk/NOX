@@ -259,25 +259,11 @@
       },
       "type": "array"
     },
-    "skills": {
-      "description": "extra skills for this task (catalog ids), on top of the agent's own",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "steps": {
       "items": {
         "type": "string"
       },
       "type": "array"
-    },
-    "subagent": {
-      "description": "agent for this task, an id from the catalog given to the planner; absent → NOX picks",
-      "type": [
-        "string",
-        "null"
-      ]
     },
     "title": {
       "type": "string"

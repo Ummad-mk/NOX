@@ -260,13 +260,7 @@ impl Project {
                     max_dependency_depth: self.config.limits.max_dependency_depth,
                     allowed_programs_count: self.allowed_programs().len(),
                 };
-                let agents = crate::subagents::resolve(&self.root, &self.config).planner_block(150);
-                planner::render_decompose_prompt(
-                    &design,
-                    &limits,
-                    self.allowed_programs(),
-                    agents.as_deref(),
-                )
+                planner::render_decompose_prompt(&design, &limits, self.allowed_programs())
             }
             other => {
                 return Err(Report::error(
@@ -913,14 +907,6 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
                     ),
                 ));
                 lines.extend(warning_lines(&warnings));
-                for (code, path, message) in
-                    crate::subagents::resolve(&p.root, &p.config).lint(&plan.tasks)
-                {
-                    lines.push(Line::new(
-                        json!({"type":"lint_warning","code":code,"path":path,"message":message}),
-                        format!("  warning {code} {message}"),
-                    ));
-                }
                 Ok(Report::new(EX_OK, lines))
             }
         }

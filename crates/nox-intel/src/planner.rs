@@ -191,13 +191,11 @@ pub struct DecomposeLimits {
     pub allowed_programs_count: usize,
 }
 
-/// Decompose prompt = template + approved design (full JSON) + limits + allowed programs
-/// + the agent catalog (when there is one) + schema.
+/// Decompose prompt = template + approved design (full JSON) + limits + allowed programs + schema.
 pub fn render_decompose_prompt(
     design: &Design,
     limits: &DecomposeLimits,
     allowed_programs: &[String],
-    agents: Option<&str>,
 ) -> String {
     let mut s = String::from(DECOMPOSE_TEMPLATE);
     s.push_str("\n<design>\n```json\n");
@@ -210,10 +208,6 @@ pub fn render_decompose_prompt(
         allowed_programs.join(", ")
     ));
     s.push_str("</limits>\n\n");
-    if let Some(a) = agents {
-        s.push_str(a.trim_end());
-        s.push_str("\n\n");
-    }
     s.push_str(&schema_block(&nox_protocol::plan_schema()));
     s
 }

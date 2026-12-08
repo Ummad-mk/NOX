@@ -10,7 +10,7 @@ mod snapshots;
 mod timeutil;
 
 pub use artifacts::{atomic_write, ArtifactInfo, ArtifactStore};
-pub use config::{Config, ConfigError, IdeSource, SUBAGENT_PROVIDERS};
+pub use config::{Config, ConfigError};
 pub use error::{Result, StoreError};
 pub use events::{EventQuery, Store};
 pub use migrate::{migration_files, SCHEMA_VERSION};
