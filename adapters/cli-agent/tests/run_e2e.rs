@@ -177,7 +177,7 @@ kinds = ["docs"]
     let mut lines = vec![];
     let code = nox_runtime::exec::run(
         &dir,
-        &nox_runtime::exec::RunOpts { max_parallel: None },
+        &nox_runtime::exec::RunOpts::default(),
         false,
         &mut |l| lines.push(l.json.clone()),
     );

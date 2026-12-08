@@ -89,9 +89,14 @@ pub struct Agent {
     pub body: String,
     /// frontmatter keys NOX does not interpret, kept verbatim
     pub extra: Fields,
-    /// path relative to the source root
+    /// path relative to the source root (absolute for IDE agents)
     pub path: String,
     pub hash: String,
+    /// `x-agents` or the IDE table entry it was found in
+    pub origin: String,
+    /// backend profile that already loads this agent by name (IDE agents in a user-level
+    /// directory); empty → NOX installs it or puts it in the prompt
+    pub native: String,
 }
 
 /// Parse one agent charter.
@@ -124,6 +129,8 @@ pub fn parse_agent(id: &str, text: &str) -> Agent {
         extra: f,
         path: String::new(),
         hash: hash(text.as_bytes()),
+        origin: String::new(),
+        native: String::new(),
     }
 }
 
@@ -260,62 +267,12 @@ impl Catalog {
             root: root.to_path_buf(),
             ..Default::default()
         };
-        let mut files = vec![];
         match first_dir(root, &["agents", "agent"]) {
-            Some(d) => md_files(&d, true, &mut files),
-            None => {
-                md_files(root, false, &mut files);
-                files.retain(|p| !ROOT_DOCS.contains(&stem(p).to_lowercase().as_str()));
-            }
-        }
-        files.retain(|p| !DOCS.contains(&stem(p).to_lowercase().as_str()));
-        for p in files {
-            let id = stem(&p);
-            if id.is_empty() || c.agents.iter().any(|a| a.id == id) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&p) else {
-                continue;
-            };
-            let mut a = parse_agent(&id, &text);
-            a.path = rel(root, &p);
-            c.agents.push(a);
+            Some(d) => c.add_agents(root, &d, true, "x-agents"),
+            None => c.add_agents(root, root, false, "x-agents"),
         }
         if let Some(d) = first_dir(root, &["skills", "skill"]) {
-            let mut dirs: Vec<PathBuf> = std::fs::read_dir(&d)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.join("SKILL.md").is_file())
-                .collect();
-            dirs.sort();
-            for sd in dirs {
-                let Ok(text) = std::fs::read_to_string(sd.join("SKILL.md")) else {
-                    continue;
-                };
-                let (mut f, body) = split_frontmatter(&text);
-                let dir_name = sd
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let id = f
-                    .remove("name")
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(dir_name);
-                if c.skills.iter().any(|s| s.id == id) {
-                    continue;
-                }
-                c.skills.push(Skill {
-                    id,
-                    description: f.remove("description").unwrap_or_default(),
-                    body,
-                    path: rel(root, &sd),
-                    hash: dir_hash(&sd),
-                    dir: sd,
-                });
-            }
+            c.add_skills(root, &d);
         }
         if let Some(d) = first_dir(root, &["commands", "command"]) {
             let mut files = vec![];
@@ -336,6 +293,67 @@ impl Catalog {
             }
         }
         c
+    }
+
+    /// Agents in `dir` (paths relative to `base`); ids already present are kept.
+    pub fn add_agents(&mut self, base: &Path, dir: &Path, recursive: bool, origin: &str) {
+        let mut files = vec![];
+        md_files(dir, recursive, &mut files);
+        if dir == base && !recursive {
+            files.retain(|p| !ROOT_DOCS.contains(&stem(p).to_lowercase().as_str()));
+        }
+        files.retain(|p| !DOCS.contains(&stem(p).to_lowercase().as_str()));
+        for p in files {
+            let id = stem(&p);
+            if id.is_empty() || self.agents.iter().any(|a| a.id == id) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let mut a = parse_agent(&id, &text);
+            a.path = rel(base, &p);
+            a.origin = origin.to_string();
+            self.agents.push(a);
+        }
+    }
+
+    /// Skills `dir/<id>/SKILL.md`; ids already present are kept.
+    pub fn add_skills(&mut self, base: &Path, dir: &Path) {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join("SKILL.md").is_file())
+            .collect();
+        dirs.sort();
+        for sd in dirs {
+            let Ok(text) = std::fs::read_to_string(sd.join("SKILL.md")) else {
+                continue;
+            };
+            let (mut f, body) = split_frontmatter(&text);
+            let dir_name = sd
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let id = f
+                .remove("name")
+                .filter(|n| !n.is_empty())
+                .unwrap_or(dir_name);
+            if self.skills.iter().any(|s| s.id == id) {
+                continue;
+            }
+            self.skills.push(Skill {
+                id,
+                description: f.remove("description").unwrap_or_default(),
+                body,
+                path: rel(base, &sd),
+                hash: dir_hash(&sd),
+                dir: sd,
+            });
+        }
     }
 
     pub fn agent(&self, id: &str) -> Option<&Agent> {

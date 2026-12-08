@@ -74,11 +74,16 @@ enum Cmd {
         /// override `parallel.max_parallel_agents` for this run
         #[arg(long, value_name = "N")]
         max_parallel: Option<u32>,
+        /// where agents come from for this run: x-agents | ide | auto | off
+        #[arg(long, value_name = "PROVIDER")]
+        subagents: Option<String>,
     },
     /// Continue a paused or interrupted run.
     Resume {
         #[arg(long, value_name = "N")]
         max_parallel: Option<u32>,
+        #[arg(long, value_name = "PROVIDER")]
+        subagents: Option<String>,
     },
     /// List the run's tasks with status, attempts and backend.
     Tasks,
@@ -113,6 +118,8 @@ enum SubagentsCmd {
     List,
     /// One agent, skill or command in full.
     Show { id: String },
+    /// Switch where agents come from (saved in .nox/settings.toml): x-agents | ide | auto | off
+    Use { provider: String },
 }
 
 fn out(json: bool, obj: serde_json::Value, human: &str) {
@@ -170,8 +177,14 @@ fn real_main(cli: Cli) -> i32 {
         },
         Cmd::Approve { yes, note } => cmd_approve(&project, json, yes, note.as_deref()),
         Cmd::Reject { note } => print_report(json, &planning::reject(&project, &note)),
-        Cmd::Run { max_parallel } => cmd_run(&project, json, max_parallel, false),
-        Cmd::Resume { max_parallel } => cmd_run(&project, json, max_parallel, true),
+        Cmd::Run {
+            max_parallel,
+            subagents,
+        } => cmd_run(&project, json, max_parallel, subagents, false),
+        Cmd::Resume {
+            max_parallel,
+            subagents,
+        } => cmd_run(&project, json, max_parallel, subagents, true),
         Cmd::Tasks => print_report(json, &exec::tasks(&project)),
         Cmd::Pause { hard } => print_report(json, &exec::pause(&project, hard)),
         Cmd::Explain { task } => print_report(json, &exec::explain(&project, &task)),
@@ -184,6 +197,7 @@ fn real_main(cli: Cli) -> i32 {
                 None => Action::Status { sync },
                 Some(SubagentsCmd::List) => Action::List,
                 Some(SubagentsCmd::Show { id }) => Action::Show(id),
+                Some(SubagentsCmd::Use { provider }) => Action::Use(provider),
             };
             if sync && !matches!(action, Action::Status { .. }) {
                 let r = nox_runtime::subagents::command(&project, Action::Status { sync: true });
@@ -196,8 +210,17 @@ fn real_main(cli: Cli) -> i32 {
     }
 }
 
-fn cmd_run(project: &std::path::Path, json: bool, max_parallel: Option<u32>, resume: bool) -> i32 {
-    let opts = exec::RunOpts { max_parallel };
+fn cmd_run(
+    project: &std::path::Path,
+    json: bool,
+    max_parallel: Option<u32>,
+    subagents: Option<String>,
+    resume: bool,
+) -> i32 {
+    let opts = exec::RunOpts {
+        max_parallel,
+        subagents,
+    };
     exec::install_interrupt_handler();
     exec::run(project, &opts, resume, &mut |l| {
         out(json, l.json.clone(), &l.human);

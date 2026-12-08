@@ -1,4 +1,5 @@
 //! `nox.toml` config: built-in defaults < user `~/.config/nox/config.toml` < project `nox.toml`
+//! < `.nox/settings.toml` (written by commands such as `nox subagents use`)
 //! < env `NOX_<SECTION>_<KEY>` (scalars only). Unknown keys are an error. Ranges validated.
 //! (NOX spec 2.8 + Phase 1.)
 
@@ -109,6 +110,33 @@ pub struct Subagents {
     /// cap on skill text placed in a prompt (backends without a skills directory)
     #[serde(default = "d_max_skills_tokens")]
     pub max_skills_tokens: usize,
+    /// where agents come from: x-agents | ide | auto (IDE agents when found, else X-agents) | off
+    #[serde(default = "d_provider")]
+    pub provider: String,
+    /// IDE agent and skill directories; empty → the built-in table (opencode, claude-code, cursor,
+    /// antigravity, grok-build)
+    #[serde(default)]
+    pub ide: Vec<IdeSource>,
+}
+
+/// One IDE's agent and skill directories (`~/` = home, relative = project, `*` = any directory).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeSource {
+    pub name: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// backend profile that loads these agents itself (selected by name, nothing copied)
+    #[serde(default)]
+    pub profile: String,
+}
+
+pub const SUBAGENT_PROVIDERS: [&str; 4] = ["x-agents", "ide", "auto", "off"];
+
+fn d_provider() -> String {
+    "x-agents".into()
 }
 fn d_max_skills_tokens() -> usize {
     3000
@@ -126,6 +154,8 @@ impl Default for Subagents {
             config: d_devops(),
             skills: true,
             max_skills_tokens: d_max_skills_tokens(),
+            provider: d_provider(),
+            ide: vec![],
         }
     }
 }
@@ -628,6 +658,8 @@ pub enum ConfigError {
 impl Config {
     /// `nox.toml` project filename.
     pub const PROJECT_FILE: &'static str = "nox.toml";
+    /// Per-project settings written by NOX commands, layered over `nox.toml`.
+    pub const SETTINGS_FILE: &'static str = ".nox/settings.toml";
 
     /// Built-in defaults serialized to a `toml::Table` (the known-key tree).
     fn known_keys() -> toml::Table {
@@ -689,6 +721,14 @@ impl Config {
     where
         I: IntoIterator<Item = (&'a str, &'a str)>,
     {
+        Self::load_layers(&[user, project], env)
+    }
+
+    /// Defaults, then each existing file in order, then env.
+    pub fn load_layers<'a, I>(files: &[Option<&Path>], env: I) -> Result<Config, ConfigError>
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
         let known = toml::Value::Table(Self::known_keys());
         let mut merged =
             toml::Value::try_from(Config::default()).map_err(|e| ConfigError::Toml {
@@ -696,7 +736,7 @@ impl Config {
                 message: e.to_string(),
             })?;
 
-        for path in [user, project].into_iter().flatten() {
+        for path in files.iter().flatten() {
             let p = path.to_path_buf();
             if !p.exists() {
                 continue;
@@ -769,12 +809,60 @@ impl Config {
                     .join("nox")
                     .join("config.toml")
             });
+        let settings = project_root.join(Self::SETTINGS_FILE);
         let env_pairs: Vec<(String, String)> = std::env::vars().collect();
-        Self::load(
-            user.as_deref(),
-            Some(&project),
+        Self::load_layers(
+            &[user.as_deref(), Some(&project), Some(&settings)],
             env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
         )
+    }
+
+    /// Set `section.key = value` in `.nox/settings.toml`, keeping its other entries. The result
+    /// must still load.
+    pub fn save_setting(
+        project_root: &Path,
+        section: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<Config, ConfigError> {
+        let path = project_root.join(Self::SETTINGS_FILE);
+        let io = |e: std::io::Error| ConfigError::Io {
+            file: path.display().to_string(),
+            message: e.to_string(),
+        };
+        let old = std::fs::read_to_string(&path).ok();
+        let mut table: toml::Table = match &old {
+            Some(t) => toml::from_str(t).map_err(|e| ConfigError::Toml {
+                file: path.display().to_string(),
+                message: e.to_string(),
+            })?,
+            None => toml::Table::new(),
+        };
+        if let Some(t) = table
+            .entry(section.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+        {
+            t.insert(key.to_string(), toml::Value::String(value.to_string()));
+        }
+        let text = toml::to_string(&table).map_err(|e| ConfigError::Toml {
+            file: path.display().to_string(),
+            message: e.to_string(),
+        })?;
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(io)?;
+        }
+        crate::atomic_write(&path, text.as_bytes()).map_err(io)?;
+        match Self::load_project(project_root) {
+            Ok(c) => Ok(c),
+            Err(e) => {
+                match old {
+                    Some(t) => crate::atomic_write(&path, t.as_bytes()).map_err(io)?,
+                    None => std::fs::remove_file(&path).map_err(io)?,
+                }
+                Err(e)
+            }
+        }
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -863,6 +951,12 @@ impl Config {
                 "profile `custom` needs a command",
             )?;
         }
+        r(
+            "subagents.provider",
+            "<config>",
+            SUBAGENT_PROVIDERS.contains(&self.subagents.provider.as_str()),
+            "must be x-agents | ide | auto | off",
+        )?;
         r(
             "lessons.min_success_ratio",
             "<config>",

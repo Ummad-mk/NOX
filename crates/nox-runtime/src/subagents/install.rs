@@ -98,7 +98,10 @@ pub fn plan(
     let mut out = Install::default();
     let mut parts: Vec<String> = vec![];
     if let Some(a) = agent {
-        if backend.profile == "opencode" {
+        if !a.native.is_empty() && a.native == backend.profile && a.mode != "subagent" {
+            // the CLI already has this agent (user-level IDE directory): select it by name
+            out.env.push(("NOX_SUBAGENT".to_string(), a.id.clone()));
+        } else if backend.profile == "opencode" {
             out.setup_files.push((
                 format!("{OPENCODE_AGENT_DIR}/{}.md", a.opencode_agent_name()),
                 a.opencode_agent_file(),

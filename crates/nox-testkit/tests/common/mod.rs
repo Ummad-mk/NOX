@@ -138,7 +138,10 @@ impl Proj {
         let mut lines = Vec::new();
         let code = nox_runtime::exec::run(
             &self.dir,
-            &nox_runtime::exec::RunOpts { max_parallel },
+            &nox_runtime::exec::RunOpts {
+                max_parallel,
+                ..Default::default()
+            },
             resume,
             &mut |l| lines.push(l.json.clone()),
         );

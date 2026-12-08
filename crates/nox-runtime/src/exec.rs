@@ -49,6 +49,8 @@ pub fn install_interrupt_handler() {
 pub struct RunOpts {
     /// overrides `parallel.max_parallel_agents` for this invocation
     pub max_parallel: Option<u32>,
+    /// overrides `[subagents] provider` for this invocation
+    pub subagents: Option<String>,
 }
 
 /// The reducer's view of `nox.toml` (+ backend slots as endpoint slots).
@@ -956,7 +958,12 @@ impl Engine<'_> {
         else {
             return;
         };
-        if self.merging.contains(task_id) {
+        if self.merging.contains(task_id)
+            || matches!(
+                self.state.run.status,
+                RunStatus::Failed | RunStatus::Aborted
+            )
+        {
             return;
         }
         let checks = self
@@ -1568,10 +1575,15 @@ impl Engine<'_> {
         let path = dir.join(format!("R{}.md", self.run_id));
         let branch = format!("nox/R{}/integration", self.run_id);
         let mut md = format!(
-            "# NOX run R{}: {}\n\n- exit code: {code} ({reason})\n- integration branch: `{branch}` at `{}`\n\n## Tasks\n\n| task | status | attempts (counted / total) | backend | last failure |\n|---|---|---|---|---|\n",
+            "# NOX run R{}: {}\n\n- exit code: {code} ({reason})\n- integration branch: `{branch}` at `{}`\n- subagents: {}\n\n## Tasks\n\n| task | status | attempts (counted / total) | backend | last failure |\n|---|---|---|---|---|\n",
             self.run_id,
             enum_str(&self.state.run.status),
             short(&self.state.integration_head),
+            if self.subagents.configured.is_empty() || self.subagents.configured == self.subagents.provider {
+                self.subagents.provider.clone()
+            } else {
+                format!("{} (configured {})", self.subagents.provider, self.subagents.configured)
+            },
         );
         for t in self.state.tasks.values() {
             let last = t
@@ -1767,6 +1779,16 @@ fn start(
     if let Some(n) = opts.max_parallel {
         cfg.parallel.max_parallel_agents = n.max(1);
     }
+    if let Some(p) = &opts.subagents {
+        if !nox_store::SUBAGENT_PROVIDERS.contains(&p.as_str()) {
+            return Err(Report::error(
+                EX_USAGE,
+                "PROVIDER",
+                format!("unknown subagents provider `{p}`; use one of x-agents, ide, auto, off"),
+            ));
+        }
+        cfg.subagents.provider = p.clone();
+    }
     let backends = backends::resolve(&cfg);
     if backends.is_empty() {
         return Err(Report::error(
@@ -1822,13 +1844,15 @@ fn start(
             ))
         }
     }
-    let Some((_, integration_wt)) = loaded.integration.clone() else {
+    let Some((integration_branch, integration_wt)) = loaded.integration.clone() else {
         return Err(Report::error(
             EX_UNEXPECTED,
             "NO_INTEGRATION",
             "run has no integration branch",
         ));
     };
+    nox_exec::ensure_integration_checkout(root, &integration_wt, &integration_branch, None)
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
     let _ = std::fs::remove_file(root.join(CONTROL_FILE));
 
     let (tx, rx) = mpsc::channel();
@@ -1897,11 +1921,13 @@ fn start(
         .map(|b| format!("{}×{}", b.id, b.slots))
         .collect();
     eng.line(
-        json!({"type":"run_started","run_id":run_id,"goal":loaded.goal,"max_parallel":cap,"backends":names}),
+        json!({"type":"run_started","run_id":run_id,"goal":loaded.goal,"max_parallel":cap,"backends":names,
+               "subagents":eng.subagents.provider}),
         format!(
-            "run R{run_id}: {} task(s), up to {cap} in parallel on {}",
+            "run R{run_id}: {} task(s), up to {cap} in parallel on {}; subagents: {}",
             eng.state.tasks.len(),
-            names.join(", ")
+            names.join(", "),
+            eng.subagents.provider
         ),
     );
     for w in eng.subagents.warnings.clone() {
@@ -1918,7 +1944,7 @@ fn start(
             .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.id))
             .collect();
         eng.line(
-            json!({"type":"subagents","charters":map}),
+            json!({"type":"subagents","provider":eng.subagents.provider,"charters":map}),
             format!("subagents: {}", map.join(" ")),
         );
     }

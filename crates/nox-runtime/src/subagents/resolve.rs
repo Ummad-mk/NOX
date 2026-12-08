@@ -29,6 +29,10 @@ pub fn name_for(cfg: &Config, kind: TaskKind) -> &str {
 /// The agents available to a run and how tasks map onto them.
 #[derive(Clone, Debug, Default)]
 pub struct Resolved {
+    /// `[subagents] provider` after `.nox/settings.toml` and `--subagents`
+    pub configured: String,
+    /// where the agents actually come from: `x-agents`, `ide` or `off`
+    pub provider: String,
     pub catalog: Catalog,
     pub by_kind: Vec<(TaskKind, Agent)>,
     pub warnings: Vec<String>,
@@ -47,18 +51,52 @@ impl Resolved {
     }
 }
 
-pub fn resolve(root: &Path, cfg: &Config) -> Resolved {
-    if !cfg.subagents.enabled {
-        return Resolved::default();
+fn off(configured: &str, warnings: Vec<String>) -> Resolved {
+    Resolved {
+        configured: configured.to_string(),
+        provider: "off".into(),
+        warnings,
+        ..Default::default()
     }
-    let (dir, mut warnings) = super::source::pinned_dir(root, cfg);
-    let Some(dir) = dir else {
-        return Resolved {
-            warnings,
-            ..Default::default()
-        };
+}
+
+/// The catalog the provider selects, with warnings. `auto` uses IDE agents when any are found.
+pub fn catalog(root: &Path, cfg: &Config) -> (String, Option<Catalog>, Vec<String>) {
+    let configured = cfg.subagents.provider.as_str();
+    if !cfg.subagents.enabled || configured == "off" {
+        return ("off".into(), None, vec![]);
+    }
+    if configured != "x-agents" {
+        let (c, searched) = super::ide::scan(root, cfg);
+        if !c.agents.is_empty() {
+            return ("ide".into(), Some(c), vec![]);
+        }
+        if configured == "ide" {
+            let w = format!(
+                "provider `ide`: no agents found (searched {})",
+                if searched.is_empty() {
+                    "no existing directory".to_string()
+                } else {
+                    searched.join(", ")
+                }
+            );
+            return ("ide".into(), None, vec![w]);
+        }
+    }
+    let (dir, warnings) = super::source::pinned_dir(root, cfg);
+    ("x-agents".into(), dir.map(|d| Catalog::scan(&d)), warnings)
+}
+
+pub fn resolve(root: &Path, cfg: &Config) -> Resolved {
+    let configured = cfg.subagents.provider.clone();
+    let (provider, catalog, mut warnings) = catalog(root, cfg);
+    let Some(catalog) = catalog else {
+        let mut r = off(&configured, warnings);
+        if provider != "off" {
+            r.provider = provider;
+        }
+        return r;
     };
-    let catalog = Catalog::scan(&dir);
     let mut by_kind = vec![];
     for k in KINDS {
         let n = name_for(cfg, k);
@@ -79,6 +117,8 @@ pub fn resolve(root: &Path, cfg: &Config) -> Resolved {
         }
     }
     Resolved {
+        configured,
+        provider,
         catalog,
         by_kind,
         warnings,

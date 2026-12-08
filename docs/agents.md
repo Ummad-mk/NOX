@@ -97,6 +97,39 @@ the run output); the task runs without a charter.
   removed before NOX commits the attempt.
 - **Every other backend:** the charter text is placed at the top of the task prompt.
 
+### Provider switch: X-agents or the IDE's own agents
+
+```toml
+[subagents]
+provider = "x-agents"   # x-agents | ide | auto | off
+```
+
+- `x-agents`: the catalog from `source` (above).
+- `ide`: agents and skills already installed for your IDEs and agent CLIs.
+- `auto`: IDE agents when any are found, else X-agents.
+- `off`: no agents.
+
+Switch without editing `nox.toml`: `nox subagents use ide` saves the choice in
+`.nox/settings.toml` (a layer over `nox.toml`). For one run only: `nox run --subagents x-agents`.
+The provider in use is shown by `nox run` (`run_started`), the run report, `nox doctor` and
+`nox subagents`.
+
+IDE directories searched (first match of an id wins; project directories before user ones):
+
+| IDE / CLI | agents | skills |
+| --- | --- | --- |
+| opencode | `.opencode/agent(s)`, `~/.config/opencode/agent(s)` | `.opencode/skills`, `~/.config/opencode/skills` |
+| claude-code | `.claude/agents`, `~/.claude/agents` | `.claude/skills`, `~/.claude/skills` |
+| cursor | `.cursor/agents`, `~/.cursor/agents` | |
+| antigravity (UNVERIFIED) | `~/.gemini/config/plugins/*/agents` | `~/.gemini/config/plugins/*/skills` |
+| grok-build (UNVERIFIED) | `.grok/agents`, `~/.grok/agents` | |
+
+The table is data: replace it with your own `[[subagents.ide]]` entries
+(`name`, `agents = [...]`, `skills = [...]`, optional `profile`; `~/` is your home, `*` matches any
+directory). An agent from a user-level OpenCode directory that OpenCode can select itself
+(`mode` other than `subagent`) is passed by name with nothing copied; any other agent is installed
+or put in the prompt as described above.
+
 ### Skills
 
 A charter's skills (frontmatter `skills:` or the X-agents body line `- Skills: a, b`) are looked up
