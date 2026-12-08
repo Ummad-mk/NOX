@@ -206,6 +206,11 @@ fn run_task(
         while Instant::now() < slice_end.min(deadline) {
             if cancel.load(Ordering::SeqCst) && !step.hang {
                 log_call(log_file, task, attempt, start, "cancelled");
+                send(
+                    out,
+                    json!({"jsonrpc":"2.0","id":id,"result":{"status":"gave_up",
+                        "summary":"cancelled","tokens_in":0,"tokens_out":0}}),
+                );
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -261,7 +266,8 @@ fn log_call(log_file: Option<&str>, task: &str, attempt: u64, start: u128, outco
         .append(true)
         .open(path)
     {
-        let _ = writeln!(f, "{line}");
+        // one write(2) per line: O_APPEND keeps concurrent adapters' lines whole
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 

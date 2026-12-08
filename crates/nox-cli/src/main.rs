@@ -1,6 +1,7 @@
 //! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines.
 
 use clap::{Parser, Subcommand};
+use nox_runtime::exec;
 use nox_runtime::exit::*;
 use nox_runtime::planning::{self, Report};
 use nox_runtime::{Config, Store};
@@ -68,6 +69,24 @@ enum Cmd {
         #[arg(long)]
         note: String,
     },
+    /// Execute the accepted plan with parallel agents (exit 0 merged, 4 needs human, 5 paused).
+    Run {
+        /// override `parallel.max_parallel_agents` for this run
+        #[arg(long, value_name = "N")]
+        max_parallel: Option<u32>,
+    },
+    /// Continue a paused or interrupted run.
+    Resume {
+        #[arg(long, value_name = "N")]
+        max_parallel: Option<u32>,
+    },
+    /// List the run's tasks with status, attempts and backend.
+    Tasks,
+    /// Pause the run: no new dispatch; `--hard` also cancels running attempts (not counted).
+    Pause {
+        #[arg(long)]
+        hard: bool,
+    },
     /// Version info.
     Version,
 }
@@ -127,7 +146,19 @@ fn real_main(cli: Cli) -> i32 {
         },
         Cmd::Approve { yes, note } => cmd_approve(&project, json, yes, note.as_deref()),
         Cmd::Reject { note } => print_report(json, &planning::reject(&project, &note)),
+        Cmd::Run { max_parallel } => cmd_run(&project, json, max_parallel, false),
+        Cmd::Resume { max_parallel } => cmd_run(&project, json, max_parallel, true),
+        Cmd::Tasks => print_report(json, &exec::tasks(&project)),
+        Cmd::Pause { hard } => print_report(json, &exec::pause(&project, hard)),
     }
+}
+
+fn cmd_run(project: &std::path::Path, json: bool, max_parallel: Option<u32>, resume: bool) -> i32 {
+    let opts = exec::RunOpts { max_parallel };
+    exec::run(project, &opts, resume, &mut |l| {
+        out(json, l.json.clone(), &l.human);
+        std::io::stdout().flush().ok();
+    })
 }
 
 fn cmd_approve(project: &std::path::Path, json: bool, yes: bool, note: Option<&str>) -> i32 {
@@ -380,6 +411,9 @@ fn cmd_status(project: &std::path::Path, json: bool, run: Option<i64>) -> i32 {
     match Store::open_readonly(&db) {
         Ok(store) => {
             let _ = run;
+            if let Some(r) = exec::status(project) {
+                return print_report(json, &r);
+            }
             let events = store.event_count().unwrap_or(0);
             match planning::run_status(project) {
                 Some((run_id, status, goal)) => out(

@@ -59,6 +59,24 @@ impl Store {
         })
     }
 
+    /// Whether another process currently holds the writer lock (a live `nox run`).
+    pub fn writer_active(db_path: impl AsRef<Path>) -> bool {
+        let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path_for(db_path.as_ref()))
+        else {
+            return false;
+        };
+        match f.try_lock() {
+            Ok(()) => {
+                let _ = f.unlock();
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
     /// Open read-only reader. No lock; never mutates.
     pub fn open_readonly(db_path: impl AsRef<Path>) -> Result<Store> {
         let conn = Connection::open_with_flags(

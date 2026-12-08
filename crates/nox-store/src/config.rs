@@ -32,6 +32,98 @@ pub struct Config {
     pub ui: Ui,
     #[serde(default)]
     pub environment: Environment,
+    #[serde(default)]
+    pub agents: Agents,
+    #[serde(default)]
+    pub subagents: Subagents,
+}
+
+/// Coding-agent backends that run attempts in parallel (Phase 4a). Empty → one backend `default`
+/// from `executor.adapter_cmd` / `executor.adapter` with `parallel.max_parallel_agents` slots.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agents {
+    #[serde(default)]
+    pub backends: Vec<Backend>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backend {
+    /// unique id; also the scheduler's endpoint key for slot accounting
+    pub id: String,
+    /// opencode | antigravity | grok-build | custom
+    #[serde(default = "d_custom")]
+    pub profile: String,
+    /// adapter argv; empty → `nox-cli-agent --profile <profile>` (opencode/antigravity/grok-build)
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// model passed to the agent CLI (`provider/model`); empty → the CLI's own default
+    #[serde(default)]
+    pub model: String,
+    /// concurrent attempts on this backend (>= 1)
+    #[serde(default = "d_1")]
+    pub slots: u32,
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    /// per-attempt timeout; 0 → `executor.default_timeout_s`
+    #[serde(default)]
+    pub timeout_s: u64,
+    /// extra environment variable NAMES passed through to the adapter (API keys etc.)
+    #[serde(default)]
+    pub env: Vec<String>,
+    /// task kinds this backend accepts (implement|test|docs|refactor|config); empty → all
+    #[serde(default)]
+    pub kinds: Vec<String>,
+}
+
+/// Subagent charters (e.g. <https://github.com/Ummad-mk/X-agents>) injected per task kind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subagents {
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    /// local directory or git URL; empty → no subagents
+    #[serde(default)]
+    pub source: String,
+    #[serde(default = "d_modular_coder")]
+    pub implement: String,
+    #[serde(default = "d_modular_coder")]
+    pub refactor: String,
+    #[serde(default = "d_test_writer")]
+    pub test: String,
+    #[serde(default = "d_doc_writer")]
+    pub docs: String,
+    #[serde(default = "d_devops")]
+    pub config: String,
+}
+impl Default for Subagents {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source: String::new(),
+            implement: d_modular_coder(),
+            refactor: d_modular_coder(),
+            test: d_test_writer(),
+            docs: d_doc_writer(),
+            config: d_devops(),
+        }
+    }
+}
+fn d_custom() -> String {
+    "custom".into()
+}
+fn d_modular_coder() -> String {
+    "modular-coder".into()
+}
+fn d_test_writer() -> String {
+    "test-writer".into()
+}
+fn d_doc_writer() -> String {
+    "doc-writer".into()
+}
+fn d_devops() -> String {
+    "devops".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -722,6 +814,36 @@ impl Config {
             self.limits.max_attempts_per_task >= 1,
             "must be >= 1",
         )?;
+        let mut ids = std::collections::BTreeSet::new();
+        for b in &self.agents.backends {
+            r(
+                "agents.backends.id",
+                "<config>",
+                !b.id.trim().is_empty() && ids.insert(b.id.clone()),
+                "must be non-empty and unique",
+            )?;
+            r(
+                "agents.backends.slots",
+                "<config>",
+                b.slots >= 1,
+                "must be >= 1",
+            )?;
+            r(
+                "agents.backends.profile",
+                "<config>",
+                matches!(
+                    b.profile.as_str(),
+                    "opencode" | "antigravity" | "grok-build" | "custom"
+                ),
+                "must be opencode | antigravity | grok-build | custom",
+            )?;
+            r(
+                "agents.backends.command",
+                "<config>",
+                b.profile != "custom" || !b.command.is_empty(),
+                "profile `custom` needs a command",
+            )?;
+        }
         r(
             "lessons.min_success_ratio",
             "<config>",

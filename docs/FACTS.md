@@ -169,6 +169,10 @@ Same measurement method both rows. **~7.3–7.5 GB RSS for one 7.6B Q4_K_M @4k; 
 Probe: `cargo search clipboard`. **`clipboard = "0.5.0"`.** Not testable on this **Windows-only** host; headless-Linux (no X11/Wayland) reliability not proven. 
 **Safe default per spec §1.4 F10: write the manual-paste prompt FILE only; clipboard is best-effort convenience; never require it.** (Phase 3 `nox plan` prints path + instruction; no clipboard dependency in `nox-core`.) 
 
+## F11 — macOS: concurrent spawns leak pipes into children: **VERIFIED (Phase 4a.4)**
+macOS has no `pipe2`, so Rust std creates a child's stdio pipes with `pipe()` and sets `FD_CLOEXEC` afterwards. A process spawned by another thread in that window inherits the pipe ends. Observed in the parallel run: a mock adapter inherited the write end of `git worktree add`'s stdout, so that `git` call (`Command::output`, reads to EOF) blocked until the ~1.5 s adapter exited — the 4th of 4 parallel attempts started late in ~1 of 10 runs; 0 of 15 after the fix.
+**Rule:** every child process is spawned through `nox_protocol::spawn::{spawn, output}` (one process-wide lock around `Command::spawn`); pipe-less helpers (`kill`) use `quiet_status`.
+
 ---
 
 ## Failure corpus (Phase 0 deliverable)

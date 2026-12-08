@@ -36,7 +36,7 @@ pub enum GitError {
 
 /// Run `git -C <dir> <args...>`. No shell. Returns typed result (does NOT error on nonzero; inspect `exit_code`).
 pub fn run(dir: &Path, args: &[&str]) -> std::io::Result<GitOut> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    let out = nox_protocol::spawn::output(Command::new("git").arg("-C").arg(dir).args(args))?;
     Ok(GitOut {
         exit_code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -137,7 +137,7 @@ pub fn commit_all(dir: &Path, message: &str, author: Option<&str>) -> Result<Str
             .env("GIT_COMMITTER_NAME", name)
             .env("GIT_COMMITTER_EMAIL", email);
     }
-    let o = cmd.output().map_err(|e| GitError::Spawn(e.to_string()))?;
+    let o = nox_protocol::spawn::output(&mut cmd).map_err(|e| GitError::Spawn(e.to_string()))?;
     let out = GitOut {
         exit_code: o.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),

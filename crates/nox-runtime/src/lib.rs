@@ -1,7 +1,15 @@
-//! nox-runtime: wires everything (NOX spec 1.6). Phase 3: the planning flow (`planning`).
-//! The command executor loop for task execution, event pump and resource sampler land in Phase 4/8.
+//! nox-runtime: wires everything (NOX spec 1.6). Planning flow (`planning`), parallel execution
+//! loop (`exec`) with attempt workers (`worker`), the serial merge consumer (`merge`) and agent
+//! backends (`backends`).
 
+pub mod backends;
+pub mod exec;
+pub mod merge;
 pub mod planning;
+pub mod prompt;
+#[doc(hidden)]
+pub mod testing;
+pub mod worker;
 
 pub use nox_core;
 pub use nox_protocol;

@@ -18,3 +18,4 @@ time = { version = "0.3.55", features = ["formatting", "std"] }
 
 [dev-dependencies]
 nox-exec = { version = "0.1.0", path = "../nox-exec" }
+nox-runtime = { version = "0.1.0", path = "../nox-runtime" }

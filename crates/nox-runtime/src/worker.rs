@@ -1,0 +1,470 @@
+//! One attempt on its own thread (spec Phase 4 per-attempt procedure + 8.4): worktree → adapter
+//! process → commit → diff + write-jail → pre-merge checks. The worker never touches the event store;
+//! it sends event batches to the main loop, which appends them (single writer) and drops batches of
+//! attempts that are no longer in flight.
+
+use crate::backends::BackendSpec;
+use nox_core::classify::{self, CheckResult, ClassifyInput};
+use nox_exec::adapter_host::{AdapterError, AdapterHost, AdapterSpec, RunLimits, RunOutcome};
+use nox_exec::attempt;
+use nox_protocol::*;
+use nox_store::ArtifactStore;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Messages from worker / merge threads to the main loop.
+#[derive(Debug)]
+pub enum Msg {
+    /// events of one attempt; appended only while that attempt is still in flight
+    Events {
+        task_id: String,
+        attempt: u32,
+        events: Vec<EventPayload>,
+    },
+    /// an attempt thread finished (its worktree may now be discarded)
+    Exited { task_id: String, attempt: u32 },
+    /// the merge consumer finished one item
+    MergeDone { task_id: String },
+}
+
+/// Counting semaphore bounding concurrent check runs (`parallel.max_parallel_checks`).
+pub struct Semaphore {
+    free: Mutex<usize>,
+    cv: Condvar,
+}
+
+pub struct Permit<'a>(&'a Semaphore);
+
+impl Semaphore {
+    pub fn new(n: usize) -> Semaphore {
+        Semaphore {
+            free: Mutex::new(n.max(1)),
+            cv: Condvar::new(),
+        }
+    }
+    pub fn acquire(&self) -> Permit<'_> {
+        let mut f = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        while *f == 0 {
+            f = self.cv.wait(f).unwrap_or_else(|e| e.into_inner());
+        }
+        *f -= 1;
+        Permit(self)
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let mut f = self.0.free.lock().unwrap_or_else(|e| e.into_inner());
+        *f += 1;
+        self.0.cv.notify_one();
+    }
+}
+
+/// Everything a check run needs; shared by attempt workers and the merge consumer.
+#[derive(Clone)]
+pub struct CheckEnv {
+    pub allowed_programs: Vec<String>,
+    pub default_check_timeout_s: u64,
+    pub flaky_rerun: u32,
+    pub run_all_checks: bool,
+    pub sem: Arc<Semaphore>,
+    pub artifacts_dir: PathBuf,
+}
+
+pub struct Verified {
+    pub events: Vec<EventPayload>,
+    pub passed: bool,
+    pub classified: Option<classify::Classified>,
+}
+
+const EXCERPT_CAP: usize = 8 * 1024;
+
+/// Run `checks` in `wt` (holding a check permit) and describe the result as events.
+pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) -> Verified {
+    let outs = {
+        let _permit = env.sem.acquire();
+        nox_verify::run_checks(
+            checks,
+            &nox_verify::VerifyCfg {
+                worktree: wt,
+                allowed_programs: &env.allowed_programs,
+                default_check_timeout_s: env.default_check_timeout_s,
+                flaky_rerun: env.flaky_rerun,
+                run_all_checks: env.run_all_checks,
+            },
+        )
+    };
+    let artifacts = ArtifactStore::new(&env.artifacts_dir).ok();
+    let mut events = Vec::new();
+    let mut failed = Vec::new();
+    let mut skipped = Vec::new();
+    let mut results = Vec::new();
+    let mut output = String::new();
+    for o in &outs {
+        let output_artifact = if o.output.is_empty() {
+            None
+        } else {
+            artifacts
+                .as_ref()
+                .and_then(|a| a.put(o.output.as_bytes(), "check_output").ok())
+        };
+        events.push(EventPayload::CheckFinished {
+            check_id: o.check_id.clone(),
+            phase,
+            status: o.status,
+            duration_ms: o.duration_ms,
+            output_artifact,
+            normalized_error_sig: None,
+        });
+        match o.status {
+            CheckStatus::Fail | CheckStatus::Error | CheckStatus::Timeout => {
+                failed.push(o.check_id.clone());
+                output.push_str(&o.output);
+                output.push('\n');
+            }
+            CheckStatus::Skipped => skipped.push(o.check_id.clone()),
+            CheckStatus::Pass | CheckStatus::Flaky => {}
+        }
+        if let Some(c) = checks.iter().find(|c| c.id() == o.check_id) {
+            results.push(CheckResult {
+                id: o.check_id.clone(),
+                tier: c.tier(),
+                kind: classify::check_kind(c.kind()),
+                status: o.status,
+                output_excerpt: tail(&o.output, EXCERPT_CAP),
+            });
+        }
+    }
+    // fail-fast leaves later checks unrun
+    for c in checks {
+        if !outs.iter().any(|o| o.check_id == c.id()) {
+            skipped.push(c.id().to_string());
+        }
+    }
+    let passed = failed.is_empty();
+    events.push(EventPayload::ChecksFinished {
+        phase,
+        all_passed: passed,
+        failed_check_ids: failed,
+        skipped_check_ids: skipped,
+    });
+    let classified = (!passed).then(|| {
+        classify::classify(&ClassifyInput {
+            phase: Some(phase),
+            checks: results,
+            output: tail(&output, EXCERPT_CAP),
+            ..Default::default()
+        })
+    });
+    Verified {
+        events,
+        passed,
+        classified,
+    }
+}
+
+fn tail(s: &str, cap: usize) -> String {
+    if s.len() <= cap {
+        return s.to_string();
+    }
+    let mut start = s.len() - cap;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s[start..].to_string()
+}
+
+pub fn failure(class: FailureClass, signature: &str, evidence: &str) -> EventPayload {
+    EventPayload::FailureClassified {
+        class,
+        signature: signature.to_string(),
+        evidence_excerpt: tail(evidence, 1200),
+    }
+}
+
+fn finished(status: AdapterRunStatus, summary: impl Into<String>) -> EventPayload {
+    let s: String = summary.into();
+    EventPayload::AttemptFinished {
+        status,
+        summary: (!s.is_empty()).then(|| tail(&s, 500)),
+        output_artifact: None,
+    }
+}
+
+pub struct AttemptJob {
+    pub root: PathBuf,
+    pub run_id: i64,
+    pub card: TaskCard,
+    pub attempt: u32,
+    pub base_commit: String,
+    pub backend: BackendSpec,
+    pub level: u8,
+    pub prompt: String,
+    pub prompt_hash: String,
+    pub stall_timeout_s: u64,
+    pub checks: CheckEnv,
+    /// files written into the worktree before the agent starts (e.g. a subagent charter);
+    /// they must be git-ignored so the commit step does not pick them up
+    pub setup_files: Vec<(String, String)>,
+    pub env: Vec<(String, String)>,
+    pub cancel: Arc<AtomicBool>,
+    pub tx: Sender<Msg>,
+}
+
+/// Thread body: run the attempt, then always report `Exited`.
+pub fn run_attempt(job: AttemptJob) {
+    let send = |events: Vec<EventPayload>| {
+        let _ = job.tx.send(Msg::Events {
+            task_id: job.card.id.clone(),
+            attempt: job.attempt,
+            events,
+        });
+    };
+    pipeline(&job, &send);
+    let _ = job.tx.send(Msg::Exited {
+        task_id: job.card.id.clone(),
+        attempt: job.attempt,
+    });
+}
+
+fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
+    let cancelled = || job.cancel.load(Ordering::SeqCst);
+    let card = &job.card;
+    let wt = match attempt::create_worktree(
+        &job.root,
+        job.run_id,
+        &card.id,
+        job.attempt,
+        &job.base_commit,
+    ) {
+        Ok(w) => w,
+        Err(e) => {
+            let msg = format!("worktree: {e}");
+            send(vec![
+                finished(AdapterRunStatus::Crashed, &msg),
+                failure(FailureClass::Infra, "INFRA:worktree", &msg),
+            ]);
+            return;
+        }
+    };
+    send(vec![EventPayload::WorktreeCreated {
+        path: wt.path.display().to_string(),
+        branch: wt.branch.clone(),
+        base_commit: wt.base_commit.clone(),
+    }]);
+    if cancelled() {
+        return;
+    }
+    for (rel, content) in &job.setup_files {
+        let p = wt.path.join(rel);
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, content);
+    }
+
+    let spec = AdapterSpec {
+        argv: job.backend.argv.clone(),
+        cwd: wt.path.clone(),
+        env_allow: job.backend.env_allow.clone(),
+        env: job.env.clone(),
+        init_timeout: Duration::from_secs(30),
+    };
+    let mut host = match AdapterHost::spawn(&spec) {
+        Ok(h) => h,
+        Err(e) => {
+            // a wrong protocol / refused initialize will not fix itself → needs a human (ENV)
+            let class = match e {
+                AdapterError::ProtocolMismatch { .. } | AdapterError::InitFailed(_) => {
+                    FailureClass::Env
+                }
+                _ => FailureClass::Infra,
+            };
+            send(vec![
+                finished(AdapterRunStatus::Crashed, e.to_string()),
+                failure(class, e.code(), &e.to_string()),
+            ]);
+            return;
+        }
+    };
+    send(vec![EventPayload::AttemptStarted {
+        model_id: job.backend.id.clone(),
+        level: job.level,
+        prompt_hash: job.prompt_hash.clone(),
+    }]);
+
+    let params = RunTaskParams {
+        task_id: card.id.clone(),
+        attempt: job.attempt,
+        candidate: 1,
+        workdir: wt.path.display().to_string(),
+        prompt: job.prompt.clone(),
+        model: RunTaskModel {
+            id: if job.backend.model.is_empty() {
+                job.backend.id.clone()
+            } else {
+                job.backend.model.clone()
+            },
+            endpoint: String::new(),
+            api_key_env: String::new(),
+        },
+        edit_format: EditFormat::WholeFile,
+        allowed_write_globs: card.files_write.clone(),
+        timeout_s: job.backend.timeout_s,
+    };
+    let limits = RunLimits {
+        timeout: Duration::from_secs(job.backend.timeout_s.max(1)),
+        stall: (job.stall_timeout_s > 0).then(|| Duration::from_secs(job.stall_timeout_s)),
+        grace: Duration::from_secs(3),
+    };
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let outcome = host.run_task(&params, limits, &job.cancel, |m| {
+        if last.elapsed() >= Duration::from_millis(500) {
+            last = Instant::now();
+            send(vec![EventPayload::AdapterProgress {
+                message: tail(m, 300),
+            }]);
+        }
+    });
+    let stderr = host.stderr_tail();
+    host.shutdown(Duration::from_secs(2));
+
+    let summary = match outcome {
+        // whoever cancelled decides what happens to the task
+        RunOutcome::Cancelled => return,
+        RunOutcome::Timeout => {
+            send(vec![
+                finished(AdapterRunStatus::Timeout, "adapter timed out"),
+                failure(
+                    FailureClass::Timeout,
+                    "TIMEOUT:adapter",
+                    "adapter timed out",
+                ),
+            ]);
+            return;
+        }
+        RunOutcome::Stalled => {
+            send(vec![
+                finished(AdapterRunStatus::Timeout, "adapter stalled (no progress)"),
+                failure(FailureClass::Timeout, "TIMEOUT:stall", "no progress"),
+            ]);
+            return;
+        }
+        o if o.is_infra() => {
+            let detail = match &o {
+                RunOutcome::RpcError(e) => format!("{} {}", e.code, e.message),
+                RunOutcome::Crashed { stderr_tail } => stderr_tail.clone(),
+                _ => String::new(),
+            };
+            let sig = match &o {
+                RunOutcome::RpcError(e) => format!("INFRA:rpc{}", e.code),
+                _ => "INFRA:adapter_crashed".into(),
+            };
+            send(vec![
+                finished(AdapterRunStatus::Crashed, &detail),
+                failure(FailureClass::Infra, &sig, &detail),
+            ]);
+            return;
+        }
+        RunOutcome::RpcError(e) => {
+            let detail = format!("{} {}", e.code, e.message);
+            send(vec![
+                finished(AdapterRunStatus::Failed, &detail),
+                failure(
+                    FailureClass::Unknown,
+                    &format!("ADAPTER_ERROR:{}", e.code),
+                    &detail,
+                ),
+            ]);
+            return;
+        }
+        RunOutcome::Crashed { .. } => unreachable!("crash is infra"),
+        RunOutcome::Completed(r) => r.summary,
+    };
+    if cancelled() {
+        return;
+    }
+
+    // NOX decides from the diff and the checks, never from the adapter's own status
+    for (rel, _) in &job.setup_files {
+        let _ = std::fs::remove_file(wt.path.join(rel));
+    }
+    match attempt::commit_attempt(&wt.path, &card.id, job.attempt) {
+        Err(e) => {
+            let msg = format!("commit: {e}");
+            send(vec![
+                finished(AdapterRunStatus::Crashed, &msg),
+                failure(FailureClass::Infra, "INFRA:commit", &msg),
+            ]);
+            return;
+        }
+        Ok(None) => {
+            let evidence = if summary.is_empty() {
+                stderr
+            } else {
+                summary.clone()
+            };
+            send(vec![
+                finished(AdapterRunStatus::Failed, &summary),
+                failure(
+                    FailureClass::EditApplyFailed,
+                    "EDIT_APPLY_FAILED:no_changes",
+                    &format!("the agent produced no changes. {evidence}"),
+                ),
+            ]);
+            return;
+        }
+        Ok(Some(_)) => {}
+    }
+    let diff = match attempt::compute_diff(&wt.path, &wt.base_commit) {
+        Ok(d) => d,
+        Err(e) => {
+            let msg = format!("diff: {e}");
+            send(vec![
+                finished(AdapterRunStatus::Crashed, &msg),
+                failure(FailureClass::Infra, "INFRA:diff", &msg),
+            ]);
+            return;
+        }
+    };
+    send(vec![
+        finished(AdapterRunStatus::Produced, &summary),
+        EventPayload::DiffComputed {
+            diff_artifact: None,
+            files_changed: diff.files_changed.clone(),
+            lines_added: diff.lines_added,
+            lines_removed: diff.lines_removed,
+        },
+    ]);
+    let violations = attempt::write_jail(&diff, &card.files_write);
+    if !violations.is_empty() {
+        let detail = format!("changed outside files_write: {}", violations.join(", "));
+        send(vec![
+            EventPayload::BoundaryViolation {
+                paths: violations.clone(),
+            },
+            failure(
+                FailureClass::BoundaryViolation,
+                &format!("BOUNDARY_VIOLATION:{}", violations.join(",")),
+                &detail,
+            ),
+        ]);
+        return;
+    }
+    if cancelled() {
+        return;
+    }
+    let v = verify(&card.checks, &wt.path, CheckPhase::PreMerge, &job.checks);
+    let mut events = v.events;
+    if let Some(c) = v.classified {
+        events.push(EventPayload::FailureClassified {
+            class: c.class,
+            signature: c.signature_strict,
+            evidence_excerpt: c.evidence_excerpt,
+        });
+    }
+    send(events);
+}

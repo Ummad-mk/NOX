@@ -29,7 +29,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(json: Value, human: impl Into<String>) -> Line {
+    pub fn new(json: Value, human: impl Into<String>) -> Line {
         Line {
             json,
             human: human.into(),
@@ -45,10 +45,10 @@ pub struct Report {
 }
 
 impl Report {
-    fn new(code: i32, lines: Vec<Line>) -> Report {
+    pub fn new(code: i32, lines: Vec<Line>) -> Report {
         Report { code, lines }
     }
-    fn error(code: i32, err: &str, message: impl Into<String>) -> Report {
+    pub fn error(code: i32, err: &str, message: impl Into<String>) -> Report {
         let message = message.into();
         Report::new(
             code,

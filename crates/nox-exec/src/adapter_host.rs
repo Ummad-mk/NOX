@@ -148,8 +148,7 @@ impl AdapterHost {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = cmd
-            .spawn()
+        let mut child = nox_protocol::spawn::spawn(&mut cmd)
             .map_err(|e| AdapterError::Spawn(format!("{}: {e}", spec.argv[0])))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped stdout");

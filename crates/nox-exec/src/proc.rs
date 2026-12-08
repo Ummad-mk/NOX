@@ -46,18 +46,23 @@ pub struct ProcSpec {
 pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        let _ = nox_protocol::spawn::quiet_status(Command::new("taskkill").args([
+            "/PID",
+            &pid.to_string(),
+            "/T",
+            "/F",
+        ]));
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .output();
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .output();
+        let _ = nox_protocol::spawn::quiet_status(Command::new("kill").args([
+            "-KILL",
+            "--",
+            &format!("-{pid}"),
+        ]));
+        let _ = nox_protocol::spawn::quiet_status(
+            Command::new("kill").args(["-KILL", &pid.to_string()]),
+        );
     }
 }
 
@@ -87,7 +92,7 @@ pub fn run(spec: &ProcSpec) -> ProcOut {
         cmd.process_group(0);
     }
 
-    let mut child = match cmd.spawn() {
+    let mut child = match nox_protocol::spawn::spawn(&mut cmd) {
         Ok(c) => c,
         Err(_) => return spawn_failed(),
     };

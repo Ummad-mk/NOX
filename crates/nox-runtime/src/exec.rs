@@ -1,0 +1,1209 @@
+//! Parallel run loop (spec 8.1–8.4, 8.6): the main thread owns the event store and the reducer.
+//! After every applied batch it calls `schedule::tick_with`, turns each `DispatchTask` into one
+//! atomic batch `GrantIssued` (+`LockAcquired`) + `TaskDispatched`, and starts one worker thread per
+//! attempt. Workers and the serial merge consumer only send event batches back over a channel;
+//! batches of attempts that are no longer in flight are dropped (stale results never apply).
+
+use crate::backends::{self, BackendSpec};
+use crate::exit::*;
+use crate::merge::{self, MergeCtx, MergeJob, MergeMsg};
+use crate::planning::{Line, Report, FAULT_ENV};
+use crate::prompt;
+use crate::worker::{self, AttemptJob, CheckEnv, Msg, Semaphore};
+use nox_core::schedule::{self, SchedMemo};
+use nox_core::state::CoreConfig;
+use nox_core::{step, State};
+use nox_exec::attempt;
+use nox_protocol::*;
+use nox_store::{atomic_write, ArtifactStore, Config, Store, StoreError};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// `nox pause` talks to a live `nox run` through this file: `pause` or `pause-hard`.
+pub const CONTROL_FILE: &str = ".nox/control";
+
+#[derive(Clone, Debug, Default)]
+pub struct RunOpts {
+    /// overrides `parallel.max_parallel_agents` for this invocation
+    pub max_parallel: Option<u32>,
+}
+
+/// The reducer's view of `nox.toml` (+ backend slots as endpoint slots).
+pub fn core_config(cfg: &Config, backends: &[BackendSpec]) -> CoreConfig {
+    let serialize =
+        cfg.parallel.read_write_overlap == nox_store::config::ReadWriteOverlap::Serialize;
+    CoreConfig {
+        max_attempts_per_task: cfg.limits.max_attempts_per_task,
+        max_attempts_run: cfg.limits.max_attempts_run,
+        max_split_depth: cfg.limits.max_split_depth,
+        max_replans_per_run: cfg.limits.max_replans_per_run,
+        max_parallel_agents: cfg.parallel.max_parallel_agents.max(1),
+        max_parallel_checks: cfg.parallel.max_parallel_checks.max(1),
+        min_free_ram_mb: cfg.parallel.min_free_ram_mb,
+        stall_timeout_s: cfg.limits.stall_timeout_s,
+        conflict_requeue_limit: cfg.parallel.conflict_requeue_limit,
+        checkpoint_every_merges: cfg.parallel.checkpoint_every_merges,
+        max_dependency_depth: cfg.limits.max_dependency_depth,
+        large_diff_lines: cfg.limits.large_diff_lines,
+        max_tasks: cfg.limits.max_tasks,
+        allowed_programs: cfg.verification.allowed_programs.clone(),
+        read_write_overlap_allow_frozen: !serialize,
+        cascade_abandon: cfg.limits.cascade_abandon,
+        read_write_overlap_serialize: serialize,
+        reroute_after_ticks: cfg.parallel.reroute_after_ticks,
+        starvation_ticks: cfg.parallel.starvation_ticks,
+        endpoint_slots: backends.iter().map(|b| (b.id.clone(), b.slots)).collect(),
+        ..CoreConfig::default()
+    }
+}
+
+/// A run folded from the log.
+pub struct Loaded {
+    pub run_id: i64,
+    pub state: State,
+    pub events: Vec<Event>,
+    pub cards: BTreeMap<String, TaskCard>,
+    pub integration: Option<(String, PathBuf)>,
+    pub goal: String,
+}
+
+pub fn load(
+    store: &Store,
+    artifacts: Option<&ArtifactStore>,
+    run_id: i64,
+    core: CoreConfig,
+) -> Result<Loaded, StoreError> {
+    let events = store.events_since(run_id, 0, None)?;
+    let mut state = State::new(run_id);
+    state.config = core;
+    let mut cards = BTreeMap::new();
+    let mut integration = None;
+    let mut goal = String::new();
+    for e in &events {
+        state = step(&state, e).0;
+        match &e.payload {
+            EventPayload::TaskCreated {
+                card,
+                card_artifact,
+                ..
+            } => {
+                let c = card.as_deref().cloned().or_else(|| {
+                    let a = artifacts?;
+                    let bytes = a.get(card_artifact.as_ref()?).ok()?;
+                    serde_json::from_slice::<TaskCard>(&bytes).ok()
+                });
+                if let Some(c) = c {
+                    cards.insert(c.id.clone(), c);
+                }
+            }
+            EventPayload::IntegrationProvisioned {
+                branch, worktree, ..
+            } => integration = Some((branch.clone(), PathBuf::from(worktree))),
+            EventPayload::RunCreated { goal: g, .. } => goal = g.clone(),
+            _ => {}
+        }
+    }
+    state.run.dynamic_cap = state.config.max_parallel_agents;
+    Ok(Loaded {
+        run_id,
+        state,
+        events,
+        cards,
+        integration,
+        goal,
+    })
+}
+
+struct Worker {
+    cancel: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+struct Engine<'o> {
+    root: PathBuf,
+    store: Store,
+    artifacts: ArtifactStore,
+    cfg: Config,
+    backends: Vec<BackendSpec>,
+    run_id: i64,
+    state: State,
+    cards: BTreeMap<String, TaskCard>,
+    memo: SchedMemo,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    merge_tx: Option<Sender<MergeMsg>>,
+    merge_thread: Option<JoinHandle<()>>,
+    workers: BTreeMap<(String, u32), Worker>,
+    deferred_discards: Vec<(String, u32, bool)>,
+    merging: BTreeSet<String>,
+    check_env: CheckEnv,
+    out: &'o mut dyn FnMut(&Line),
+    fatal: Option<(i32, String)>,
+    last_sample: Instant,
+    ram_wait_since: Option<Instant>,
+}
+
+type Batch = Vec<(Option<String>, Option<u32>, EventPayload)>;
+
+impl Engine<'_> {
+    fn line(&mut self, json: serde_json::Value, human: impl Into<String>) {
+        (self.out)(&Line::new(json, human));
+    }
+
+    fn emit(&mut self, batch: Batch) -> Vec<Command> {
+        if batch.is_empty() {
+            return vec![];
+        }
+        let ts = nox_store::now_rfc3339_ms();
+        let new: Vec<NewEvent> = batch
+            .iter()
+            .map(|(task_id, attempt, payload)| NewEvent {
+                run_id: self.run_id,
+                ts: ts.clone(),
+                task_id: task_id.clone(),
+                attempt: *attempt,
+                candidate: attempt.map(|_| 1),
+                payload: payload.clone(),
+            })
+            .collect();
+        let seqs = match self.store.append(new).and_then(|s| {
+            self.store.flush()?;
+            Ok(s)
+        }) {
+            Ok(s) => s,
+            Err(e) => {
+                self.fatal = Some((EX_UNEXPECTED, format!("event store: {e}")));
+                return vec![];
+            }
+        };
+        let mut cmds = Vec::new();
+        for ((task_id, attempt, payload), seq) in batch.into_iter().zip(seqs) {
+            let kind = payload.kind_str();
+            let event = Event {
+                seq,
+                v: EVENT_VERSION,
+                run_id: self.run_id,
+                ts: ts.clone(),
+                task_id,
+                attempt,
+                candidate: attempt.map(|_| 1),
+                payload,
+            };
+            let (s, c) = step(&self.state, &event);
+            self.state = s;
+            self.report_event(&event);
+            cmds.extend(c);
+            if std::env::var(FAULT_ENV).ok().as_deref() == Some(kind) {
+                std::process::exit(137);
+            }
+        }
+        cmds
+    }
+
+    fn emit_task(&mut self, task: &str, attempt: Option<u32>, events: Vec<EventPayload>) {
+        let batch = events
+            .into_iter()
+            .map(|p| (Some(task.to_string()), attempt, p))
+            .collect();
+        let cmds = self.emit(batch);
+        self.handle(cmds);
+    }
+
+    /// One human/JSON line for the events worth showing live.
+    fn report_event(&mut self, e: &Event) {
+        let task = e.task_id.clone().unwrap_or_default();
+        let a = e.attempt.unwrap_or(0);
+        match &e.payload {
+            EventPayload::TaskDispatched { executor_id, .. } => self.line(
+                json!({"type":"dispatched","task_id":task,"backend":executor_id}),
+                format!("▶ {task} dispatched on {executor_id}"),
+            ),
+            EventPayload::AttemptFinished {
+                status: AdapterRunStatus::Produced,
+                ..
+            } => self.line(
+                json!({"type":"verifying","task_id":task,"attempt":a}),
+                format!("… {task} attempt {a}: verifying"),
+            ),
+            EventPayload::FailureClassified {
+                class,
+                evidence_excerpt,
+                ..
+            } => {
+                let status = self
+                    .state
+                    .tasks
+                    .get(&task)
+                    .map(|t| t.status)
+                    .unwrap_or(TaskStatus::Pending);
+                let first = evidence_excerpt.lines().next().unwrap_or("").to_string();
+                self.line(
+                    json!({"type":"attempt_failed","task_id":task,"attempt":a,"class":class,"status":status,"evidence":first}),
+                    format!(
+                        "✖ {task} attempt {a}: {} → {} {first}",
+                        nox_core::classify::class_name(*class),
+                        enum_str(&status)
+                    ),
+                );
+            }
+            EventPayload::MergeSucceeded { new_head, .. } => self.line(
+                json!({"type":"merged","task_id":task,"attempt":a,"head":new_head}),
+                format!("✔ {task} merged → {}", short(new_head)),
+            ),
+            EventPayload::MergeFailed { reason, .. } => self.line(
+                json!({"type":"merge_failed","task_id":task,"attempt":a,"reason":reason}),
+                format!(
+                    "↻ {task} merge failed ({}); it will run again",
+                    enum_str(reason)
+                ),
+            ),
+            EventPayload::IntegrationDiverged { expected, actual } => self.line(
+                json!({"type":"integration_diverged","expected":expected,"actual":actual}),
+                format!(
+                    "integration branch moved outside NOX (expected {}, found {}); needs human",
+                    short(expected),
+                    short(actual)
+                ),
+            ),
+            _ => {}
+        }
+    }
+
+    /// Execute reducer commands.
+    fn handle(&mut self, cmds: Vec<Command>) {
+        let mut queue: std::collections::VecDeque<Command> = cmds.into();
+        while let Some(cmd) = queue.pop_front() {
+            match cmd {
+                Command::CreateWorktree {
+                    task_id,
+                    attempt,
+                    base_commit,
+                    ..
+                } => self.spawn_attempt(&task_id, attempt, &base_commit),
+                Command::EnqueueMerge {
+                    task_id, attempt, ..
+                } => {
+                    let pos = self.state.merge_queue.len() as u32;
+                    let batch = vec![(
+                        Some(task_id.clone()),
+                        Some(attempt),
+                        EventPayload::MergeQueued {
+                            queue_position: pos,
+                        },
+                    )];
+                    queue.extend(self.emit(batch));
+                    self.send_merge(&task_id);
+                }
+                Command::DiscardWorktree {
+                    task_id,
+                    attempt,
+                    delete_branch,
+                    ..
+                } => {
+                    if self.workers.contains_key(&(task_id.clone(), attempt)) {
+                        self.deferred_discards
+                            .push((task_id, attempt, delete_branch));
+                    } else {
+                        self.discard(&task_id, attempt, delete_branch);
+                    }
+                }
+                Command::RunChecks { task_id, .. } if task_id == "__final__" => {
+                    queue.extend(self.finalize());
+                }
+                Command::Notify { level, message } => {
+                    if message.starts_with("InvariantViolation") {
+                        let batch = vec![(
+                            None,
+                            None,
+                            EventPayload::RunPaused {
+                                reason: Some(message.clone()),
+                            },
+                        )];
+                        queue.extend(self.emit(batch));
+                        self.fatal = Some((EX_UNEXPECTED, message.clone()));
+                    }
+                    self.line(
+                        json!({"type":"notify","level":level,"message":message}),
+                        format!("{level}: {message}"),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn discard(&mut self, task_id: &str, attempt: u32, delete_branch: bool) {
+        let path = attempt::attempt_worktree(&self.root, task_id, attempt);
+        let branch = attempt::attempt_branch(self.run_id, task_id, attempt);
+        attempt::discard_worktree(&self.root, &path, delete_branch.then_some(branch.as_str()));
+    }
+
+    /// All tasks merged → run finished. (Final acceptance checks: Phase 4a.7.)
+    fn finalize(&mut self) -> Vec<Command> {
+        self.emit(vec![(
+            None,
+            None,
+            EventPayload::RunFinished {
+                reason: Some("all tasks merged".into()),
+            },
+        )])
+    }
+
+    fn send_merge(&mut self, task_id: &str) {
+        let Some(item) = self
+            .state
+            .merge_queue
+            .iter()
+            .find(|m| m.task_id == task_id)
+            .cloned()
+        else {
+            return;
+        };
+        if self.merging.contains(task_id) {
+            return;
+        }
+        let checks = self
+            .cards
+            .get(task_id)
+            .map(|c| c.checks.clone())
+            .unwrap_or_default();
+        let job = MergeJob {
+            task_id: task_id.to_string(),
+            attempt: item.attempt,
+            branch: item.branch.clone(),
+            worktree: attempt::attempt_worktree(&self.root, task_id, item.attempt),
+            base_commit: item.base_commit.clone(),
+            checks,
+        };
+        if let Some(tx) = &self.merge_tx {
+            if tx.send(MergeMsg::Job(job)).is_ok() {
+                self.merging.insert(task_id.to_string());
+            }
+        }
+    }
+
+    fn spawn_attempt(&mut self, task_id: &str, attempt: u32, base_commit: &str) {
+        let Some(card) = self.cards.get(task_id).cloned() else {
+            self.emit_task(
+                task_id,
+                Some(attempt),
+                vec![
+                    EventPayload::AttemptFinished {
+                        status: AdapterRunStatus::Crashed,
+                        summary: Some("task card missing".into()),
+                        output_artifact: None,
+                    },
+                    worker::failure(FailureClass::Env, "ENV:no_card", "task card missing"),
+                ],
+            );
+            return;
+        };
+        let task = &self.state.tasks[task_id];
+        let level = task.level;
+        let backend = task
+            .model_id
+            .as_ref()
+            .and_then(|m| self.backends.iter().find(|b| &b.id == m))
+            .or(self.backends.first())
+            .cloned()
+            .expect("at least one backend");
+        let text = prompt::render_task_prompt(&card, None, None);
+        let prompt_hash = self
+            .artifacts
+            .put(text.as_bytes(), "prompt")
+            .unwrap_or_else(|_| blake3::hash(text.as_bytes()).to_hex().to_string());
+        let _ = atomic_write(
+            self.root
+                .join(".nox/prompts")
+                .join(format!("R{}-{}-a{attempt}.md", self.run_id, task_id)),
+            text.as_bytes(),
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = AttemptJob {
+            root: self.root.clone(),
+            run_id: self.run_id,
+            card,
+            attempt,
+            base_commit: base_commit.to_string(),
+            backend,
+            level,
+            prompt: text,
+            prompt_hash,
+            stall_timeout_s: self.cfg.limits.stall_timeout_s,
+            checks: self.check_env.clone(),
+            setup_files: vec![],
+            env: vec![],
+            cancel: cancel.clone(),
+            tx: self.tx.clone(),
+        };
+        let handle = std::thread::Builder::new()
+            .name(format!("nox-{task_id}-a{attempt}"))
+            .spawn(move || worker::run_attempt(job))
+            .expect("spawn attempt thread");
+        self.workers
+            .insert((task_id.to_string(), attempt), Worker { cancel, handle });
+    }
+
+    fn on_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::Events {
+                task_id,
+                attempt,
+                events,
+            } => {
+                let live = self
+                    .state
+                    .tasks
+                    .get(&task_id)
+                    .and_then(|t| t.in_flight.as_ref())
+                    .map(|a| a.attempt)
+                    == Some(attempt);
+                if live {
+                    self.emit_task(&task_id, Some(attempt), events);
+                }
+            }
+            Msg::Exited { task_id, attempt } => {
+                if let Some(w) = self.workers.remove(&(task_id.clone(), attempt)) {
+                    let _ = w.handle.join();
+                }
+                let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_discards)
+                    .into_iter()
+                    .partition(|(t, a, _)| *t == task_id && *a == attempt);
+                self.deferred_discards = later;
+                for (t, a, d) in now {
+                    self.discard(&t, a, d);
+                }
+            }
+            Msg::MergeDone { task_id } => {
+                self.merging.remove(&task_id);
+                // a bounced or reset item may have been re-queued meanwhile
+                if self.state.merge_queue.iter().any(|m| m.task_id == task_id) {
+                    self.send_merge(&task_id);
+                }
+            }
+        }
+    }
+
+    /// `SelectModel` → route to a backend; `DispatchTask` → grant/lock/dispatch batch.
+    fn tick(&mut self) {
+        for _ in 0..4 {
+            let cmds =
+                schedule::tick_with(&self.state, &nox_store::now_rfc3339_ms(), &mut self.memo);
+            if cmds.is_empty() {
+                return;
+            }
+            for c in cmds {
+                match c {
+                    Command::SelectModel {
+                        task_id, exclude, ..
+                    } => {
+                        let Some(task) = self.state.tasks.get(&task_id).cloned() else {
+                            continue;
+                        };
+                        match backends::select(&self.backends, &self.state, &task, &exclude) {
+                            Some(b) => {
+                                let id = b.id.clone();
+                                self.emit_task(
+                                    &task_id,
+                                    None,
+                                    vec![EventPayload::ModelSelected {
+                                        model_id: id,
+                                        level: task.level.clamp(1, 5),
+                                        edit_format: EditFormat::WholeFile,
+                                        candidates_k: 1,
+                                        reasons: vec!["backend with most free slots".into()],
+                                        rng_seed: 0,
+                                    }],
+                                );
+                            }
+                            None => self.emit_task(
+                                &task_id,
+                                None,
+                                vec![EventPayload::TaskBlocked {
+                                    reason: Some(format!(
+                                        "no enabled backend accepts kind `{}`",
+                                        backends::kind_str(task.kind)
+                                    )),
+                                }],
+                            ),
+                        }
+                    }
+                    Command::DispatchTask {
+                        task_id,
+                        base_commit,
+                        grants,
+                    } => {
+                        let Some(task) = self.state.tasks.get(&task_id).cloned() else {
+                            continue;
+                        };
+                        let mut events = vec![EventPayload::GrantIssued {
+                            task_id: task_id.clone(),
+                            resources: grants.clone(),
+                        }];
+                        if !task.locks.is_empty() {
+                            events.push(EventPayload::LockAcquired {
+                                task_id: task_id.clone(),
+                                locks: task.locks.clone(),
+                            });
+                        }
+                        events.push(EventPayload::TaskDispatched {
+                            executor_id: task.model_id.clone().unwrap_or_default(),
+                            resources_granted: grants,
+                            base_commit,
+                        });
+                        self.emit_task(&task_id, None, events);
+                    }
+                    _ => {}
+                }
+            }
+            if self.fatal.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn sample_resources(&mut self, force: bool) {
+        if !force && self.last_sample.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        self.last_sample = Instant::now();
+        let free = crate::free_ram_mb();
+        let prev = self.state.resource_snapshot.free_ram_mb;
+        let min = self.state.config.min_free_ram_mb;
+        let crossed = (free >= min) != (prev >= min);
+        if force || crossed || free.abs_diff(prev) > 512 {
+            let endpoints: serde_json::Value = self
+                .backends
+                .iter()
+                .map(|b| {
+                    (
+                        b.id.clone(),
+                        json!({"slots":b.slots,"in_use":schedule::slots_in_use(&self.state,&b.id)}),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            let cmds = self.emit(vec![(
+                None,
+                None,
+                EventPayload::ResourceSample {
+                    free_ram_mb: free,
+                    cpu_load_pct: None,
+                    endpoints,
+                },
+            )]);
+            self.handle(cmds);
+        }
+    }
+
+    fn control(&mut self) {
+        let path = self.root.join(CONTROL_FILE);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        let hard = text.trim() == "pause-hard";
+        let cmds = self.emit(vec![(
+            None,
+            None,
+            EventPayload::UserCommand {
+                name: UserCommandName::Pause,
+                args: json!({"hard":hard}),
+            },
+        )]);
+        self.handle(cmds);
+        if hard {
+            self.cancel_running("hard pause");
+        }
+        self.line(
+            json!({"type":"pausing","hard":hard}),
+            if hard {
+                "pausing now: running attempts cancelled (not counted)"
+            } else {
+                "pausing: no new dispatch; running attempts and merges finish first"
+            },
+        );
+    }
+
+    /// Cancel every live attempt and return its task to `ready` without counting.
+    fn cancel_running(&mut self, reason: &str) {
+        let live: Vec<(String, u32)> = self.workers.keys().cloned().collect();
+        for (task, attempt) in live {
+            if let Some(w) = self.workers.get(&(task.clone(), attempt)) {
+                w.cancel.store(true, Ordering::SeqCst);
+            }
+            let in_flight = self
+                .state
+                .tasks
+                .get(&task)
+                .and_then(|t| t.in_flight.as_ref())
+                .map(|a| a.attempt)
+                == Some(attempt);
+            let pre_merge = self
+                .state
+                .tasks
+                .get(&task)
+                .map(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Verifying))
+                .unwrap_or(false);
+            if in_flight && pre_merge {
+                self.emit_task(
+                    &task,
+                    None,
+                    vec![EventPayload::TaskReady {
+                        reason: Some(reason.into()),
+                    }],
+                );
+            }
+        }
+    }
+
+    /// After a restart: nothing is running, so attempts left `running`/`verifying` go back to
+    /// `ready` (not counted); verified/queued work is (re-)enqueued; foreign worktrees are removed.
+    fn reconcile(&mut self) {
+        let tasks: Vec<(String, TaskStatus, bool)> = self
+            .state
+            .tasks
+            .values()
+            .map(|t| (t.id.clone(), t.status, t.in_flight.is_some()))
+            .collect();
+        let mut recovered = 0;
+        for (id, status, has_attempt) in &tasks {
+            match status {
+                TaskStatus::Running | TaskStatus::Verifying => {
+                    recovered += 1;
+                    self.emit_task(
+                        id,
+                        None,
+                        vec![EventPayload::TaskReady {
+                            reason: Some("recovered after restart".into()),
+                        }],
+                    );
+                }
+                TaskStatus::Verified if *has_attempt => {
+                    let a = self.state.tasks[id].in_flight.as_ref().map(|a| a.attempt);
+                    let cmds = self.emit(vec![(
+                        Some(id.clone()),
+                        a,
+                        EventPayload::MergeQueued {
+                            queue_position: self.state.merge_queue.len() as u32,
+                        },
+                    )]);
+                    self.handle(cmds);
+                    self.send_merge(id);
+                }
+                TaskStatus::Queued | TaskStatus::Merging => self.send_merge(id),
+                _ => {}
+            }
+        }
+        // remove worktrees that belong to no live attempt / queued item (I10)
+        let keep: BTreeSet<String> = self
+            .state
+            .tasks
+            .values()
+            .filter_map(|t| {
+                t.in_flight
+                    .as_ref()
+                    .map(|a| format!("{}-a{}", t.id.replace('.', "_"), a.attempt))
+            })
+            .collect();
+        for name in attempt::leftover_worktrees(&self.root) {
+            if !keep.contains(&name) && !name.starts_with('_') {
+                attempt::discard_worktree(
+                    &self.root,
+                    &self.root.join(".nox/worktrees").join(&name),
+                    None,
+                );
+            }
+        }
+        if recovered > 0 {
+            self.line(
+                json!({"type":"recovered","run_id":self.run_id,"tasks":recovered}),
+                format!(
+                    "recovered {recovered} interrupted attempt(s); they run again (not counted)"
+                ),
+            );
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.workers.is_empty() && self.merging.is_empty()
+    }
+
+    fn main_loop(&mut self) -> i32 {
+        if self.state.run.status == RunStatus::Finalizing {
+            let cmds = self.finalize();
+            self.handle(cmds);
+        }
+        loop {
+            if let Some((code, _)) = &self.fatal {
+                return *code;
+            }
+            self.control();
+            self.sample_resources(false);
+            self.tick();
+            if let Some((code, _)) = &self.fatal {
+                return *code;
+            }
+            let idle = self.idle();
+            match self.state.run.status {
+                RunStatus::Finished => return EX_OK,
+                RunStatus::Failed | RunStatus::Aborted if idle => return EX_UNRESOLVED,
+                RunStatus::Paused if idle => return EX_WAITING,
+                RunStatus::Running if idle => {
+                    if schedule::stuck(&self.state) {
+                        return EX_UNRESOLVED;
+                    }
+                    let ram_low = self.state.resource_snapshot.free_ram_mb
+                        < self.state.config.min_free_ram_mb;
+                    if ram_low {
+                        let since = *self.ram_wait_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() > Duration::from_secs(60) {
+                            return EX_RESOURCE_GUARD;
+                        }
+                        self.sample_resources(true);
+                    } else {
+                        self.ram_wait_since = None;
+                    }
+                }
+                _ => {}
+            }
+            match self.rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(m) => {
+                    self.on_msg(m);
+                    while let Ok(m) = self.rx.try_recv() {
+                        self.on_msg(m);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return EX_UNEXPECTED,
+            }
+        }
+    }
+
+    fn shutdown(&mut self) {
+        for w in self.workers.values() {
+            w.cancel.store(true, Ordering::SeqCst);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.workers.is_empty() && Instant::now() < deadline {
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(m) => self.on_msg(m),
+                Err(_) => continue,
+            }
+        }
+        self.merge_tx = None;
+        if self.merging.is_empty() {
+            if let Some(h) = self.merge_thread.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn summary(&mut self, code: i32) {
+        let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for t in self.state.tasks.values() {
+            by.entry(enum_str(&t.status))
+                .or_default()
+                .push(t.id.clone());
+        }
+        let status = enum_str(&self.state.run.status);
+        let counts: Vec<String> = by.iter().map(|(k, v)| format!("{k}={}", v.len())).collect();
+        let reason = match code {
+            EX_OK => "all tasks merged".to_string(),
+            EX_WAITING => "paused; continue with `nox resume`".to_string(),
+            EX_UNRESOLVED => {
+                "some tasks need a human (see `nox tasks`); the rest are merged".to_string()
+            }
+            EX_RESOURCE_GUARD => "free RAM stayed below parallel.min_free_ram_mb".to_string(),
+            _ => self
+                .fatal
+                .as_ref()
+                .map(|(_, m)| m.clone())
+                .unwrap_or_else(|| "stopped".into()),
+        };
+        self.line(
+            json!({"type":"run_summary","run_id":self.run_id,"status":status,"tasks":by,"exit_code":code,"reason":reason,"integration_head":self.state.integration_head}),
+            format!(
+                "run R{}: {status} ({}) — {reason}; integration head {}",
+                self.run_id,
+                counts.join(" "),
+                short(&self.state.integration_head)
+            ),
+        );
+    }
+}
+
+fn enum_str<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn short(c: &str) -> &str {
+    &c[..c.len().min(12)]
+}
+
+fn open_writer(root: &Path) -> Result<Store, Report> {
+    let db = root.join(".nox").join("nox.db");
+    if !db.exists() {
+        return Err(Report::error(
+            EX_USAGE,
+            "NOT_INITIALIZED",
+            "no .nox/ here; run `nox init` first",
+        ));
+    }
+    Store::open_writer(&db).map_err(|e| match e {
+        StoreError::StoreLocked => Report::error(
+            EX_USAGE,
+            "STORE_LOCKED",
+            "another `nox run` is active in this project (use `nox status` / `nox pause`)",
+        ),
+        e => Report::error(EX_UNEXPECTED, e.code(), e.to_string()),
+    })
+}
+
+/// `nox run` / `nox resume`: execute the accepted plan with parallel agents. Lines are streamed to
+/// `out`; returns the exit code (0 all merged, 4 needs human, 5 paused, 7 resource guard).
+pub fn run(root: &Path, opts: &RunOpts, resume: bool, out: &mut dyn FnMut(&Line)) -> i32 {
+    match start(root, opts, resume, out) {
+        Ok(code) => code,
+        Err(r) => {
+            for l in &r.lines {
+                out(l);
+            }
+            r.code
+        }
+    }
+}
+
+fn start(
+    root: &Path,
+    opts: &RunOpts,
+    resume: bool,
+    out: &mut dyn FnMut(&Line),
+) -> Result<i32, Report> {
+    let store = open_writer(root)?;
+    let mut cfg = Config::load_project(root)
+        .map_err(|e| Report::error(EX_VALIDATION, "CONFIG", e.to_string()))?;
+    if let Some(n) = opts.max_parallel {
+        cfg.parallel.max_parallel_agents = n.max(1);
+    }
+    let backends = backends::resolve(&cfg);
+    if backends.is_empty() {
+        return Err(Report::error(
+            EX_VALIDATION,
+            "NO_BACKEND",
+            "no enabled backend in [[agents.backends]]",
+        ));
+    }
+    let artifacts = ArtifactStore::new(root.join(".nox/artifacts"))
+        .map_err(|e| Report::error(EX_UNEXPECTED, "IO", e.to_string()))?;
+    let run_id = store
+        .max_run_id()
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
+    if run_id == 0 {
+        return Err(Report::error(
+            EX_USAGE,
+            "NO_RUN",
+            "no run yet; start one with `nox plan \"<goal>\"`",
+        ));
+    }
+    let core = core_config(&cfg, &backends);
+    let loaded = load(&store, Some(&artifacts), run_id, core)
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
+    let status = loaded.state.run.status;
+    match status {
+        RunStatus::Running | RunStatus::Finalizing => {}
+        RunStatus::Paused if resume => {}
+        RunStatus::Paused => {
+            return Err(Report::error(
+                EX_WAITING,
+                "PAUSED",
+                format!("run R{run_id} is paused; continue with `nox resume`"),
+            ))
+        }
+        RunStatus::Finished => {
+            return Err(Report::new(
+                EX_OK,
+                vec![Line::new(
+                    json!({"type":"status","run_id":run_id,"status":"finished"}),
+                    format!("run R{run_id} already finished"),
+                )],
+            ))
+        }
+        other => {
+            return Err(Report::error(
+                EX_USAGE,
+                "NOT_READY",
+                format!(
+                    "run R{run_id} is {}; accept a plan first (`nox plan --reply <file>`)",
+                    enum_str(&other)
+                ),
+            ))
+        }
+    }
+    let Some((_, integration_wt)) = loaded.integration.clone() else {
+        return Err(Report::error(
+            EX_UNEXPECTED,
+            "NO_INTEGRATION",
+            "run has no integration branch",
+        ));
+    };
+    let _ = std::fs::remove_file(root.join(CONTROL_FILE));
+
+    let (tx, rx) = mpsc::channel();
+    let check_env = CheckEnv {
+        allowed_programs: cfg.verification.allowed_programs.clone(),
+        default_check_timeout_s: cfg.verification.default_check_timeout_s,
+        flaky_rerun: cfg.verification.flaky_rerun,
+        run_all_checks: cfg.verification.run_all_checks,
+        sem: Arc::new(Semaphore::new(cfg.parallel.max_parallel_checks as usize)),
+        artifacts_dir: root.join(".nox/artifacts"),
+    };
+    let (merge_tx, merge_rx) = mpsc::channel();
+    let mctx = MergeCtx {
+        root: root.to_path_buf(),
+        integration_wt,
+        expected_head: loaded.state.integration_head.clone(),
+        checks: check_env.clone(),
+        tx: tx.clone(),
+    };
+    let merge_thread = std::thread::Builder::new()
+        .name("nox-merge".into())
+        .spawn(move || merge::consumer(mctx, merge_rx))
+        .map_err(|e| Report::error(EX_UNEXPECTED, "THREAD", e.to_string()))?;
+
+    let mut eng = Engine {
+        root: root.to_path_buf(),
+        store,
+        artifacts,
+        cfg,
+        backends,
+        run_id,
+        state: loaded.state,
+        cards: loaded.cards,
+        memo: SchedMemo::default(),
+        tx,
+        rx,
+        merge_tx: Some(merge_tx),
+        merge_thread: Some(merge_thread),
+        workers: BTreeMap::new(),
+        deferred_discards: vec![],
+        merging: BTreeSet::new(),
+        check_env,
+        out,
+        fatal: None,
+        last_sample: Instant::now(),
+        ram_wait_since: None,
+    };
+    let cap = eng.state.config.max_parallel_agents;
+    let names: Vec<String> = eng
+        .backends
+        .iter()
+        .map(|b| format!("{}×{}", b.id, b.slots))
+        .collect();
+    eng.line(
+        json!({"type":"run_started","run_id":run_id,"goal":loaded.goal,"max_parallel":cap,"backends":names}),
+        format!(
+            "run R{run_id}: {} task(s), up to {cap} in parallel on {}",
+            eng.state.tasks.len(),
+            names.join(", ")
+        ),
+    );
+    if status == RunStatus::Paused {
+        let cmds = eng.emit(vec![(
+            None,
+            None,
+            EventPayload::RunResumed {
+                reason: Some("nox resume".into()),
+            },
+        )]);
+        eng.handle(cmds);
+    }
+    eng.sample_resources(true);
+    eng.reconcile();
+    let code = eng.main_loop();
+    eng.shutdown();
+    eng.summary(code);
+    Ok(code)
+}
+
+/// `nox pause [--hard]`: signal the live run, or pause the latest run directly when none is active.
+pub fn pause(root: &Path, hard: bool) -> Report {
+    match open_writer(root) {
+        Ok(mut store) => {
+            let run_id = store.max_run_id().unwrap_or(0);
+            if run_id == 0 {
+                return Report::error(EX_USAGE, "NO_RUN", "no run to pause");
+            }
+            let r = store.append(vec![NewEvent {
+                run_id,
+                ts: nox_store::now_rfc3339_ms(),
+                task_id: None,
+                attempt: None,
+                candidate: None,
+                payload: EventPayload::UserCommand {
+                    name: UserCommandName::Pause,
+                    args: json!({"hard":hard}),
+                },
+            }]);
+            let _ = store.flush();
+            match r {
+                Ok(_) => Report::new(
+                    EX_OK,
+                    vec![Line::new(
+                        json!({"type":"paused","run_id":run_id}),
+                        format!("run R{run_id} paused; continue with `nox resume`"),
+                    )],
+                ),
+                Err(e) => Report::error(EX_UNEXPECTED, e.code(), e.to_string()),
+            }
+        }
+        Err(r) if r.lines[0].json["code"] == "STORE_LOCKED" => {
+            let text = if hard { "pause-hard" } else { "pause" };
+            match atomic_write(root.join(CONTROL_FILE), text.as_bytes()) {
+                Ok(()) => Report::new(
+                    EX_OK,
+                    vec![Line::new(
+                        json!({"type":"pause_requested","hard":hard}),
+                        if hard {
+                            "pause requested: running attempts are cancelled now"
+                        } else {
+                            "pause requested: running attempts and merges finish first"
+                        },
+                    )],
+                ),
+                Err(e) => Report::error(EX_UNEXPECTED, "IO", e.to_string()),
+            }
+        }
+        Err(r) => r,
+    }
+}
+
+fn open_reader(root: &Path) -> Result<(Store, Config), Report> {
+    let db = root.join(".nox").join("nox.db");
+    if !db.exists() {
+        return Err(Report::error(
+            EX_USAGE,
+            "NOT_INITIALIZED",
+            "no .nox/ here; run `nox init` first",
+        ));
+    }
+    let store = Store::open_readonly(&db)
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
+    let cfg = Config::load_project(root).unwrap_or_default();
+    Ok((store, cfg))
+}
+
+fn latest(root: &Path) -> Result<Loaded, Report> {
+    let (store, cfg) = open_reader(root)?;
+    let run_id = store
+        .max_run_id()
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
+    if run_id == 0 {
+        return Err(Report::error(EX_USAGE, "NO_RUN", "no run yet"));
+    }
+    let backends = backends::resolve(&cfg);
+    load(&store, None, run_id, core_config(&cfg, &backends))
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))
+}
+
+/// `nox tasks`: one line per task (status, attempts, backend, dependencies).
+pub fn tasks(root: &Path) -> Report {
+    let l = match latest(root) {
+        Ok(l) => l,
+        Err(r) => return r,
+    };
+    let mut lines = vec![Line::new(
+        json!({"type":"tasks_header","run_id":l.run_id}),
+        format!(
+            "{:<8} {:<12} {:>8} {:<14} depends_on",
+            "task", "status", "attempts", "backend"
+        ),
+    )];
+    let mut ts: Vec<_> = l.state.tasks.values().collect();
+    ts.sort_by_key(|t| t.seq);
+    for t in ts {
+        let backend = t.model_id.clone().unwrap_or_else(|| "-".into());
+        lines.push(Line::new(
+            json!({"type":"task","task_id":t.id,"status":t.status,"attempts_counted":t.attempts_counted,"attempts_total":t.attempts_total,"backend":t.model_id,"depends_on":t.depends_on,"locks":t.locks}),
+            format!(
+                "{:<8} {:<12} {:>3}/{:<4} {:<14} {}",
+                t.id,
+                enum_str(&t.status),
+                t.attempts_counted,
+                t.attempts_total,
+                backend,
+                t.depends_on.join(",")
+            ),
+        ));
+    }
+    Report::new(EX_OK, lines)
+}
+
+/// `nox status` for a run that reached execution: counts per status, running attempts, head.
+pub fn status(root: &Path) -> Option<Report> {
+    let l = latest(root).ok()?;
+    if !matches!(
+        l.state.run.status,
+        RunStatus::Running
+            | RunStatus::Paused
+            | RunStatus::Finalizing
+            | RunStatus::Finished
+            | RunStatus::Failed
+            | RunStatus::Aborted
+    ) || l.state.tasks.is_empty()
+    {
+        return None;
+    }
+    let mut by: BTreeMap<String, u32> = BTreeMap::new();
+    for t in l.state.tasks.values() {
+        *by.entry(enum_str(&t.status)).or_default() += 1;
+    }
+    let running: Vec<String> = l
+        .state
+        .tasks
+        .values()
+        .filter(|t| t.is_active())
+        .map(|t| {
+            format!(
+                "{}({}{})",
+                t.id,
+                enum_str(&t.status),
+                t.model_id
+                    .as_ref()
+                    .map(|m| format!(" on {m}"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    let live = Store::writer_active(root.join(".nox/nox.db"));
+    let status = enum_str(&l.state.run.status);
+    let counts: Vec<String> = by.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    Some(Report::new(
+        EX_OK,
+        vec![Line::new(
+            json!({"type":"status","state":"run","run_id":l.run_id,"status":status,"goal":l.goal,"tasks":by,"active":running,"integration_head":l.state.integration_head,"process_active":live}),
+            format!(
+                "run R{}: {status}{} — {}\n  tasks: {}\n  active: {}\n  integration head: {}",
+                l.run_id,
+                if live { " (nox run active)" } else { "" },
+                l.goal,
+                counts.join(" "),
+                if running.is_empty() {
+                    "-".into()
+                } else {
+                    running.join(", ")
+                },
+                short(&l.state.integration_head)
+            ),
+        )],
+    ))
+}

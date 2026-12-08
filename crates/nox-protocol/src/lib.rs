@@ -1078,6 +1078,39 @@ pub struct JsonRpcError {
 }
 
 /// JSON-RPC error codes (NOX spec 2.10).
+/// Child-process spawning shared by every crate that starts processes.
+pub mod spawn {
+    use std::process::{Child, Command, Output, Stdio};
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    /// macOS has no `pipe2`: std creates a child's pipes and only then marks them close-on-exec, so
+    /// a process spawned by another thread in between inherits them. A long-lived adapter holding
+    /// the write end of `git`'s stdout makes that `git` call block until the adapter exits. Every
+    /// spawn in the process goes through this lock so no pipe is ever inheritable during a spawn.
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn()
+    }
+
+    /// `Command::output` through [`spawn`] (stdin null, stdout/stderr captured).
+    pub fn output(cmd: &mut Command) -> std::io::Result<Output> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        spawn(cmd)?.wait_with_output()
+    }
+
+    /// Fire-and-wait without pipes (e.g. `kill`): nothing to inherit, so no lock needed.
+    pub fn quiet_status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    }
+}
+
 pub mod rpc_error {
     pub const MODEL_UNREACHABLE: i64 = -32001;
     pub const RATE_LIMITED: i64 = -32002;

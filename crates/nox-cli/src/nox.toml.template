@@ -87,3 +87,24 @@ tui_refresh_ms = 250
 
 [environment]
 setup_commands = []             # argv arrays run once on ENV failure; argv[0] must be allowed
+
+[agents]                         # parallel coding-agent backends; none → executor.adapter_cmd with max_parallel_agents slots
+# [[agents.backends]]
+# id = "opencode"
+# profile = "opencode"          # opencode | antigravity | grok-build | custom
+# command = []                  # adapter argv; empty → nox-cli-agent --profile <profile>
+# model = ""                    # passed to the agent CLI, e.g. "anthropic/claude-sonnet-4"
+# slots = 2                     # concurrent attempts on this backend
+# enabled = true
+# timeout_s = 0                 # 0 → executor.default_timeout_s
+# env = []                      # env var NAMES passed through (API keys); values never stored
+# kinds = []                    # implement | test | docs | refactor | config; empty → all
+
+[subagents]                      # role charters per task kind, e.g. https://github.com/Ummad-mk/X-agents
+enabled = true
+source = ""                     # local directory or git URL; synced to .nox/cache/x-agents
+implement = "modular-coder"
+refactor = "modular-coder"
+test = "test-writer"
+docs = "doc-writer"
+config = "devops"

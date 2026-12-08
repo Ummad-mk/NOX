@@ -11,6 +11,7 @@ nox-exec = { version = "0.1.0", path = "../nox-exec" }
 nox-intel = { version = "0.1.0", path = "../nox-intel" }
 nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
 nox-store = { version = "0.1.0", path = "../nox-store" }
+nox-verify = { version = "0.1.0", path = "../nox-verify" }
 serde = "1.0.229"
 serde_json = "1.0.154"
 sysinfo = "0.40.5"
