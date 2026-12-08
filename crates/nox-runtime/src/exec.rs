@@ -145,6 +145,7 @@ struct Engine<'o> {
     check_env: CheckEnv,
     out: &'o mut dyn FnMut(&Line),
     fatal: Option<(i32, String)>,
+    git_errors: u32,
     last_sample: Instant,
     ram_wait_since: Option<Instant>,
 }
@@ -197,6 +198,7 @@ impl Engine<'_> {
             };
             let (s, c) = step(&self.state, &event);
             self.state = s;
+            self.project(&event);
             self.report_event(&event);
             cmds.extend(c);
             if std::env::var(FAULT_ENV).ok().as_deref() == Some(kind) {
@@ -213,6 +215,167 @@ impl Engine<'_> {
             .collect();
         let cmds = self.emit(batch);
         self.handle(cmds);
+    }
+
+    /// Keep the projection tables in step with the log (best effort: they are rebuildable).
+    fn project(&mut self, e: &Event) {
+        let run = self.run_id;
+        let Some(task) = e.task_id.clone() else {
+            return;
+        };
+        let attempt = e.attempt.unwrap_or(0);
+        let ts = e.ts.clone();
+        let row = |f: &dyn Fn(&mut nox_store::AttemptRow)| {
+            let mut r = nox_store::AttemptRow {
+                task_id: task.clone(),
+                attempt,
+                ..Default::default()
+            };
+            f(&mut r);
+            r
+        };
+        let st = &mut self.store;
+        let _ = match &e.payload {
+            EventPayload::TaskDispatched { base_commit, .. } => {
+                let t = &self.state.tasks[&task];
+                let a = t.in_flight.as_ref().map(|a| a.attempt).unwrap_or(0);
+                let r = nox_store::AttemptRow {
+                    task_id: task.clone(),
+                    attempt: a,
+                    model_id: t.model_id.clone(),
+                    level: Some(t.level),
+                    status: Some("running".into()),
+                    base_commit: Some(base_commit.clone()),
+                    branch: t.in_flight.as_ref().map(|a| a.branch.clone()),
+                    started_at: Some(ts.clone()),
+                    ..Default::default()
+                };
+                st.upsert_attempt(run, &r)
+            }
+            EventPayload::AttemptStarted { prompt_hash, .. } => st.upsert_attempt(
+                run,
+                &row(&|r| r.prompt_artifact = Some(prompt_hash.clone())),
+            ),
+            EventPayload::AttemptFinished { status, .. } => {
+                st.upsert_attempt(run, &row(&|r| r.status = Some(enum_str(status))))
+            }
+            EventPayload::FailureClassified {
+                class, signature, ..
+            } => st.upsert_attempt(
+                run,
+                &row(&|r| {
+                    r.status = Some("failed".into());
+                    r.failure_class = Some(nox_core::classify::class_name(*class).into());
+                    r.error_sig = Some(signature.clone());
+                    r.finished_at = Some(ts.clone());
+                }),
+            ),
+            EventPayload::CheckFinished {
+                check_id,
+                phase,
+                status,
+                duration_ms,
+                output_artifact,
+                ..
+            } => st.record_check(
+                run,
+                &task,
+                attempt,
+                check_id,
+                &enum_str(phase),
+                &enum_str(status),
+                *duration_ms,
+                output_artifact.as_deref(),
+            ),
+            EventPayload::MergeQueued { .. } => {
+                match self.state.merge_queue.iter().find(|m| m.task_id == task) {
+                    Some(m) => st.set_merge_queue(
+                        run,
+                        &task,
+                        Some((
+                            m.attempt,
+                            &m.branch,
+                            &m.base_commit,
+                            "queued",
+                            m.enqueued_seq,
+                        )),
+                    ),
+                    None => Ok(()),
+                }
+            }
+            EventPayload::MergeFailed { .. } => st.set_merge_queue(run, &task, None),
+            EventPayload::MergeSucceeded { new_head, old_head } => {
+                let branch = self
+                    .state
+                    .merged
+                    .last()
+                    .map(|m| m.branch.clone())
+                    .unwrap_or_default();
+                let _ = st.set_merge_queue(run, &task, None);
+                let _ = st.upsert_attempt(
+                    run,
+                    &row(&|r| {
+                        r.status = Some("merged".into());
+                        r.finished_at = Some(ts.clone());
+                    }),
+                );
+                st.record_merge(run, &task, old_head, new_head, &branch)
+                    .map(|_| ())
+            }
+            EventPayload::EdgeAdded {
+                task_id,
+                other_id,
+                edge_kind,
+                ..
+            } => st.add_task_edge(run, task_id, other_id, edge_kind),
+            _ => Ok(()),
+        };
+        if let Some(t) = self.state.tasks.get(&task) {
+            let r = nox_store::TaskStatusRow {
+                task_id: t.id.clone(),
+                kind: backends::kind_str(t.kind),
+                status: enum_str(&t.status),
+                group_id: t.group_id.clone(),
+                level: t.level,
+                model_id: t.model_id.clone(),
+                rung: t.rung,
+                attempts_counted: t.attempts_counted,
+                updated_seq: e.seq,
+            };
+            let _ = self.store.upsert_task_status(run, &r);
+        }
+    }
+
+    /// Spec 8.6 CONFLICT_POLICY: a task bounced `conflict_requeue_limit` times by content conflicts
+    /// gets a hard `conflicts_with` edge to the merged tasks it collided with (never concurrent
+    /// again); conflicting past the limit once more with that edge → `needs_human` (reducer).
+    fn conflict_policy(&mut self, task_id: &str, attempt: u32, events: &[EventPayload]) {
+        let partners: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                EventPayload::ConflictDetected { with_task_ids, .. } => Some(with_task_ids.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter(|p| p != task_id)
+            .collect();
+        let Some(t) = self.state.tasks.get(task_id) else {
+            return;
+        };
+        let limit = self.state.config.conflict_requeue_limit.max(1);
+        if partners.is_empty() || t.hard_edges > 0 || t.conflict_requeues < limit {
+            return;
+        }
+        let edges = partners
+            .into_iter()
+            .map(|p| EventPayload::EdgeAdded {
+                task_id: task_id.to_string(),
+                other_id: p,
+                edge_kind: "conflicts_with".into(),
+                reason: "merge_conflict_limit".into(),
+            })
+            .collect();
+        self.emit_task(task_id, Some(attempt), edges);
     }
 
     /// One human/JSON line for the events worth showing live.
@@ -465,7 +628,20 @@ impl Engine<'_> {
                     .map(|a| a.attempt)
                     == Some(attempt);
                 if live {
+                    let conflict = events.iter().any(|e| {
+                        matches!(
+                            e,
+                            EventPayload::MergeFailed {
+                                reason: MergeFailureReason::Conflict,
+                                ..
+                            }
+                        )
+                    });
+                    let copy = conflict.then(|| events.clone());
                     self.emit_task(&task_id, Some(attempt), events);
+                    if let Some(evs) = copy {
+                        self.conflict_policy(&task_id, attempt, &evs);
+                    }
                 }
             }
             Msg::Exited { task_id, attempt } => {
@@ -480,8 +656,34 @@ impl Engine<'_> {
                     self.discard(&t, a, d);
                 }
             }
-            Msg::MergeDone { task_id } => {
+            Msg::MergeDone { task_id, git_error } => {
                 self.merging.remove(&task_id);
+                match git_error {
+                    None => self.git_errors = 0,
+                    Some(why) => {
+                        self.git_errors += 1;
+                        self.line(
+                            json!({"type":"git_error","task_id":task_id,"message":why,"consecutive":self.git_errors}),
+                            format!("git error while merging {task_id}: {why}"),
+                        );
+                        if self.git_errors >= 3 {
+                            let msg = format!(
+                                "merge queue stopped after {} consecutive git errors (last: {why})",
+                                self.git_errors
+                            );
+                            let cmds = self.emit(vec![(
+                                None,
+                                None,
+                                EventPayload::RunPaused {
+                                    reason: Some(msg.clone()),
+                                },
+                            )]);
+                            self.handle(cmds);
+                            self.fatal = Some((EX_UNEXPECTED, msg));
+                            return;
+                        }
+                    }
+                }
                 // a bounced or reset item may have been re-queued meanwhile
                 if self.state.merge_queue.iter().any(|m| m.task_id == task_id) {
                     self.send_merge(&task_id);
@@ -1000,6 +1202,7 @@ fn start(
         check_env,
         out,
         fatal: None,
+        git_errors: 0,
         last_sample: Instant::now(),
         ram_wait_since: None,
     };

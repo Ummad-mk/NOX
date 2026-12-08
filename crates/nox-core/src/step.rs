@@ -506,6 +506,14 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                         }
                     }
                 }
+                if reason == "merge_conflict_limit" {
+                    if let Some(t) = s.tasks.get_mut(task_id) {
+                        if t.hard_edges == 0 || t.conflict_requeues > 0 {
+                            t.hard_edges += 1;
+                        }
+                        t.conflict_requeues = 0;
+                    }
+                }
             } else if let Some(t) = s.tasks.get_mut(task_id) {
                 if !t.depends_on.contains(other_id) && other_id != task_id {
                     t.depends_on.push(other_id.clone());

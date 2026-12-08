@@ -351,6 +351,18 @@ impl Sim {
 }
 
 fn simulate(tasks: &[SimTask], cfg: SimCfg) -> Sim {
+    let mut sim = setup(tasks, cfg);
+    for _ in 0..20_000 {
+        let acted = sim.tick();
+        let worked = sim.work();
+        if !acted && !worked {
+            break;
+        }
+    }
+    sim
+}
+
+fn setup(tasks: &[SimTask], cfg: SimCfg) -> Sim {
     let mut s = State::new(1);
     s.run.status = RunStatus::Decomposing;
     s.integration_head = "H0".into();
@@ -394,13 +406,6 @@ fn simulate(tasks: &[SimTask], cfg: SimCfg) -> Sim {
             group_count: 1,
         },
     );
-    for _ in 0..20_000 {
-        let acted = sim.tick();
-        let worked = sim.work();
-        if !acted && !worked {
-            break;
-        }
-    }
     sim
 }
 
@@ -729,4 +734,121 @@ fn shared_lock_never_overlaps() {
         );
         assert_terminated(&sim);
     }
+}
+
+/// Drive `id` from ready to queued with green checks; returns the attempt.
+fn to_queue(sim: &mut Sim, id: &str) -> u32 {
+    for _ in 0..50 {
+        if sim.s.tasks[id].status == TaskStatus::Running {
+            break;
+        }
+        sim.tick();
+    }
+    let attempt = sim.s.tasks[id].in_flight.as_ref().unwrap().attempt;
+    let a = Some(attempt);
+    sim.apply(
+        Some(id),
+        a,
+        EventPayload::AttemptFinished {
+            status: AdapterRunStatus::Produced,
+            summary: None,
+            output_artifact: None,
+        },
+    );
+    sim.apply(
+        Some(id),
+        a,
+        EventPayload::ChecksFinished {
+            phase: CheckPhase::PreMerge,
+            all_passed: true,
+            failed_check_ids: vec![],
+            skipped_check_ids: vec![],
+        },
+    );
+    sim.apply(Some(id), a, EventPayload::MergeQueued { queue_position: 0 });
+    attempt
+}
+
+fn conflict(sim: &mut Sim, id: &str) {
+    let head = sim.s.integration_head.clone();
+    sim.apply(
+        Some(id),
+        None,
+        EventPayload::MergeStarted {
+            integration_head: head,
+        },
+    );
+    sim.apply(
+        Some(id),
+        None,
+        EventPayload::MergeFailed {
+            reason: MergeFailureReason::Conflict,
+            details_artifact: None,
+        },
+    );
+}
+
+#[test]
+fn conflict_policy_requeues_then_hard_edge_then_needs_human() {
+    let t = |w| SimTask {
+        deps: vec![],
+        writes: vec![w],
+        lock: None,
+        difficulty: 2,
+    };
+    let cfg = SimCfg {
+        cap: 2,
+        endpoints: vec![2],
+        fail_pct: 0,
+        infra_pct: 0,
+        seed: 7,
+    };
+    let mut sim = setup(&[t(0), t(1)], cfg);
+    sim.s.config.conflict_requeue_limit = 1;
+    let a1 = to_queue(&mut sim, "T1");
+    let head = sim.s.integration_head.clone();
+    sim.apply(
+        Some("T1"),
+        Some(a1),
+        EventPayload::MergeStarted {
+            integration_head: head.clone(),
+        },
+    );
+    sim.apply(
+        Some("T1"),
+        Some(a1),
+        EventPayload::MergeSucceeded {
+            new_head: "H1".into(),
+            old_head: head,
+        },
+    );
+    // first conflict: re-run from the new head, uncounted
+    to_queue(&mut sim, "T2");
+    conflict(&mut sim, "T2");
+    let t2 = &sim.s.tasks["T2"];
+    assert_eq!(
+        (t2.status, t2.conflict_requeues, t2.attempts_counted),
+        (TaskStatus::Ready, 1, 0)
+    );
+    // the runtime's policy at the limit: a hard `conflicts_with` edge to the merged partner
+    sim.apply(
+        Some("T2"),
+        None,
+        EventPayload::EdgeAdded {
+            task_id: "T2".into(),
+            other_id: "T1".into(),
+            edge_kind: "conflicts_with".into(),
+            reason: "merge_conflict_limit".into(),
+        },
+    );
+    let t2 = &sim.s.tasks["T2"];
+    assert_eq!((t2.hard_edges, t2.conflict_requeues), (1, 0));
+    assert!(t2.conflicts_with.contains(&"T1".to_string()));
+    // with the edge it may still conflict up to the limit once more
+    to_queue(&mut sim, "T2");
+    conflict(&mut sim, "T2");
+    assert_eq!(sim.s.tasks["T2"].status, TaskStatus::Ready);
+    to_queue(&mut sim, "T2");
+    conflict(&mut sim, "T2");
+    assert_eq!(sim.s.tasks["T2"].status, TaskStatus::NeedsHuman);
 }

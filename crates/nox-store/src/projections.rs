@@ -53,6 +53,48 @@ pub struct TaskRow {
     pub group_id: String,
 }
 
+/// Execution columns of a `tasks` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskStatusRow {
+    pub task_id: String,
+    pub kind: String,
+    pub status: String,
+    pub group_id: String,
+    pub level: u8,
+    pub model_id: Option<String>,
+    pub rung: u8,
+    pub attempts_counted: u32,
+    pub updated_seq: u64,
+}
+
+/// One `attempts` row; `None` columns are left unchanged by [`Store::upsert_attempt`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttemptRow {
+    pub task_id: String,
+    pub attempt: u32,
+    pub model_id: Option<String>,
+    pub level: Option<u8>,
+    pub status: Option<String>,
+    pub failure_class: Option<String>,
+    pub error_sig: Option<String>,
+    pub base_commit: Option<String>,
+    pub branch: Option<String>,
+    pub prompt_artifact: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+/// One `merges` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeRow {
+    pub idx: i64,
+    pub task_id: String,
+    pub old_head: String,
+    pub new_head: String,
+    pub branch: String,
+    pub checkpoint: bool,
+}
+
 impl Store {
     /// Insert or replace the `runs` row.
     pub fn upsert_run(&mut self, r: &RunRow) -> Result<()> {
@@ -151,6 +193,219 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Upsert a task's execution columns (seeded runs have no planning row yet).
+    pub fn upsert_task_status(&mut self, run_id: i64, t: &TaskStatusRow) -> Result<()> {
+        self.conn_mut().execute(
+            "INSERT INTO tasks(run_id, task_id, kind, status, group_id, level, model_id, rung, attempts_counted, updated_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(run_id, task_id) DO UPDATE SET status=excluded.status, level=excluded.level,
+               model_id=excluded.model_id, rung=excluded.rung, attempts_counted=excluded.attempts_counted,
+               updated_seq=excluded.updated_seq",
+            params![
+                run_id,
+                t.task_id,
+                t.kind,
+                t.status,
+                t.group_id,
+                t.level,
+                t.model_id,
+                t.rung,
+                t.attempts_counted,
+                t.updated_seq as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Insert or update one `attempts` row (columns left `None` keep their value).
+    pub fn upsert_attempt(&mut self, run_id: i64, a: &AttemptRow) -> Result<()> {
+        self.conn_mut().execute(
+            "INSERT INTO attempts(run_id, task_id, attempt, candidate, model_id, level, status, failure_class,
+               error_sig, base_commit, branch, prompt_artifact, started_at, finished_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(run_id, task_id, attempt, candidate) DO UPDATE SET
+               model_id=COALESCE(excluded.model_id, model_id), level=COALESCE(excluded.level, level),
+               status=COALESCE(excluded.status, status), failure_class=COALESCE(excluded.failure_class, failure_class),
+               error_sig=COALESCE(excluded.error_sig, error_sig), base_commit=COALESCE(excluded.base_commit, base_commit),
+               branch=COALESCE(excluded.branch, branch), prompt_artifact=COALESCE(excluded.prompt_artifact, prompt_artifact),
+               started_at=COALESCE(excluded.started_at, started_at), finished_at=COALESCE(excluded.finished_at, finished_at)",
+            params![
+                run_id,
+                a.task_id,
+                a.attempt,
+                a.model_id,
+                a.level,
+                a.status,
+                a.failure_class,
+                a.error_sig,
+                a.base_commit,
+                a.branch,
+                a.prompt_artifact,
+                a.started_at,
+                a.finished_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// `attempts` rows of one task, oldest first.
+    pub fn attempts(&self, run_id: i64, task_id: &str) -> Result<Vec<AttemptRow>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT task_id, attempt, model_id, level, status, failure_class, error_sig, base_commit, branch,
+               prompt_artifact, started_at, finished_at
+             FROM attempts WHERE run_id=?1 AND task_id=?2 ORDER BY attempt",
+        )?;
+        let rows = stmt.query_map(params![run_id, task_id], |r| {
+            Ok(AttemptRow {
+                task_id: r.get(0)?,
+                attempt: r.get(1)?,
+                model_id: r.get(2)?,
+                level: r.get(3)?,
+                status: r.get(4)?,
+                failure_class: r.get(5)?,
+                error_sig: r.get(6)?,
+                base_commit: r.get(7)?,
+                branch: r.get(8)?,
+                prompt_artifact: r.get(9)?,
+                started_at: r.get(10)?,
+                finished_at: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Record one check result.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_check(
+        &mut self,
+        run_id: i64,
+        task_id: &str,
+        attempt: u32,
+        check_id: &str,
+        phase: &str,
+        status: &str,
+        duration_ms: u64,
+        output_artifact: Option<&str>,
+    ) -> Result<()> {
+        self.conn_mut().execute(
+            "INSERT OR REPLACE INTO checks(run_id, task_id, attempt, candidate, check_id, phase, status, duration_ms, output_artifact)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8)",
+            params![run_id, task_id, attempt, check_id, phase, status, duration_ms as i64, output_artifact],
+        )?;
+        Ok(())
+    }
+
+    /// Mirror one merge-queue item (`status` queued|rebasing|checking) or remove it (`None`).
+    pub fn set_merge_queue(
+        &mut self,
+        run_id: i64,
+        task_id: &str,
+        item: Option<(u32, &str, &str, &str, u64)>,
+    ) -> Result<()> {
+        match item {
+            None => {
+                self.conn_mut().execute(
+                    "DELETE FROM merge_queue WHERE run_id=?1 AND task_id=?2",
+                    params![run_id, task_id],
+                )?;
+            }
+            Some((attempt, branch, base, status, seq)) => {
+                self.conn_mut().execute(
+                    "INSERT OR REPLACE INTO merge_queue(run_id, task_id, attempt, candidate, branch, base_commit, status, enqueued_seq)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)",
+                    params![run_id, task_id, attempt, branch, base, status, seq as i64],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Append one integration-head movement; returns its 1-based index.
+    pub fn record_merge(
+        &mut self,
+        run_id: i64,
+        task_id: &str,
+        old_head: &str,
+        new_head: &str,
+        branch: &str,
+    ) -> Result<i64> {
+        let idx: i64 = self.conn().query_row(
+            "SELECT COALESCE(MAX(idx), 0) + 1 FROM merges WHERE run_id=?1",
+            params![run_id],
+            |r| r.get(0),
+        )?;
+        self.conn_mut().execute(
+            "INSERT INTO merges(run_id, idx, task_id, old_head, new_head, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run_id, idx, task_id, old_head, new_head, branch],
+        )?;
+        Ok(idx)
+    }
+
+    /// Mark merges covered by a green checkpoint.
+    pub fn mark_checkpoint(&mut self, run_id: i64, task_ids: &[String]) -> Result<()> {
+        for t in task_ids {
+            self.conn_mut().execute(
+                "UPDATE merges SET checkpoint=1 WHERE run_id=?1 AND task_id=?2",
+                params![run_id, t],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Forget merges after an integration reset to `to_commit` (rows from the one whose
+    /// `old_head == to_commit` onwards).
+    pub fn drop_merges_from(&mut self, run_id: i64, to_commit: &str) -> Result<()> {
+        let idx: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT MIN(idx) FROM merges WHERE run_id=?1 AND old_head=?2",
+                params![run_id, to_commit],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        if let Some(i) = idx {
+            self.conn_mut().execute(
+                "DELETE FROM merges WHERE run_id=?1 AND idx>=?2",
+                params![run_id, i],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `merges` rows of a run in order.
+    pub fn merges(&self, run_id: i64) -> Result<Vec<MergeRow>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT idx, task_id, old_head, new_head, branch, checkpoint FROM merges WHERE run_id=?1 ORDER BY idx",
+        )?;
+        let rows = stmt.query_map(params![run_id], |r| {
+            Ok(MergeRow {
+                idx: r.get(0)?,
+                task_id: r.get(1)?,
+                old_head: r.get(2)?,
+                new_head: r.get(3)?,
+                branch: r.get(4)?,
+                checkpoint: r.get::<_, i64>(5)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `task_edges` row added at run time (e.g. a hard conflict edge).
+    pub fn add_task_edge(
+        &mut self,
+        run_id: i64,
+        task_id: &str,
+        other_id: &str,
+        kind: &str,
+    ) -> Result<()> {
+        self.conn_mut().execute(
+            "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, ?4)",
+            params![run_id, task_id, other_id, kind],
+        )?;
+        Ok(())
     }
 
     /// `task_edges` rows `(task_id, other_id, kind)` for a run.

@@ -6,7 +6,7 @@
 use crate::worker::{failure, verify, CheckEnv, Msg};
 use nox_exec::{attempt, git};
 use nox_protocol::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 #[derive(Clone, Debug)]
@@ -39,14 +39,15 @@ pub fn consumer(mut ctx: MergeCtx, rx: Receiver<MergeMsg>) {
         match msg {
             MergeMsg::SetHead(h) => ctx.expected_head = h,
             MergeMsg::Job(job) => {
-                let events = merge_one(&mut ctx, &job);
+                let out = merge_one(&mut ctx, &job);
                 let _ = ctx.tx.send(Msg::Events {
                     task_id: job.task_id.clone(),
                     attempt: job.attempt,
-                    events,
+                    events: out.events,
                 });
                 let _ = ctx.tx.send(Msg::MergeDone {
                     task_id: job.task_id,
+                    git_error: out.git_error,
                 });
             }
         }
@@ -57,18 +58,65 @@ fn head_of(dir: &std::path::Path) -> String {
     git::rev_parse(dir, "HEAD").unwrap_or_default()
 }
 
-fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> Vec<EventPayload> {
+pub struct MergeOutcome {
+    pub events: Vec<EventPayload>,
+    /// a git failure that is not a content conflict (the queue stops after 3 in a row)
+    pub git_error: Option<String>,
+}
+
+/// The merged tasks (`nox: <task> attempt <n>` commits in `base..head`) that touched `files`.
+pub fn conflict_partners(
+    integration_wt: &Path,
+    base: &str,
+    head: &str,
+    files: &[String],
+) -> Vec<String> {
+    let mut args = vec![
+        "log".to_string(),
+        "--format=%s".into(),
+        format!("{base}..{head}"),
+        "--".into(),
+    ];
+    args.extend(files.iter().cloned());
+    let argv: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let mut out: Vec<String> = git::run(integration_wt, &argv)
+        .map(|o| {
+            o.stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix("nox: "))
+                .filter_map(|l| l.split_whitespace().next())
+                .map(|t| t.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn requeue(mut ev: Vec<EventPayload>, why: String) -> MergeOutcome {
+    ev.push(EventPayload::MergeFailed {
+        reason: MergeFailureReason::Conflict,
+        details_artifact: None,
+    });
+    MergeOutcome {
+        events: ev,
+        git_error: Some(why),
+    }
+}
+
+pub fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> MergeOutcome {
     let mut ev = Vec::new();
     let actual = head_of(&ctx.integration_wt);
     ev.push(EventPayload::MergeStarted {
         integration_head: ctx.expected_head.clone(),
     });
-    if attempt::ensure_worktree_for_branch(&ctx.root, &job.worktree, &job.branch).is_err() {
-        ev.push(EventPayload::MergeFailed {
-            reason: MergeFailureReason::Conflict,
-            details_artifact: None,
-        });
-        return ev;
+    if let Err(e) = attempt::ensure_worktree_for_branch(&ctx.root, &job.worktree, &job.branch) {
+        return requeue(ev, format!("worktree for {}: {e}", job.branch));
+    }
+    // a crash may have left a rebase in progress in this worktree
+    if job.worktree.join(".git").exists() && !git::conflicted_files(&job.worktree).is_empty() {
+        let _ = git::rebase_abort(&job.worktree);
     }
     let tip = head_of(&job.worktree);
 
@@ -89,7 +137,10 @@ fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> Vec<EventPayload> {
                 actual,
             });
         }
-        return ev;
+        return MergeOutcome {
+            events: ev,
+            git_error: None,
+        };
     }
     let head = actual;
 
@@ -102,20 +153,33 @@ fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> Vec<EventPayload> {
             } else {
                 let files = git::conflicted_files(&job.worktree);
                 let _ = git::rebase_abort(&job.worktree);
-                Err(files)
+                Err((files, r.stderr))
             }
         };
         match rebased {
-            Err(files) => {
+            Err((files, stderr)) if files.is_empty() => {
+                return requeue(ev, format!("rebase {}: {}", job.branch, stderr.trim()));
+            }
+            Err((files, _)) => {
+                let partners =
+                    conflict_partners(&ctx.integration_wt, &job.base_commit, &head, &files);
                 ev.push(EventPayload::RebaseResult {
                     ok: false,
-                    conflicting_files: files,
+                    conflicting_files: files.clone(),
+                });
+                ev.push(EventPayload::ConflictDetected {
+                    task_id: job.task_id.clone(),
+                    files,
+                    with_task_ids: partners,
                 });
                 ev.push(EventPayload::MergeFailed {
                     reason: MergeFailureReason::Conflict,
                     details_artifact: None,
                 });
-                return ev;
+                return MergeOutcome {
+                    events: ev,
+                    git_error: None,
+                };
             }
             Ok(()) => ev.push(EventPayload::RebaseResult {
                 ok: true,
@@ -140,7 +204,10 @@ fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> Vec<EventPayload> {
                 .map(|c| (c.signature_strict, c.evidence_excerpt))
                 .unwrap_or_else(|| ("INTEGRATION_FAILURE".into(), String::new()));
             ev.push(failure(FailureClass::IntegrationFailure, &sig, &excerpt));
-            return ev;
+            return MergeOutcome {
+                events: ev,
+                git_error: None,
+            };
         }
     }
 
@@ -156,14 +223,16 @@ fn merge_one(ctx: &mut MergeCtx, job: &MergeJob) -> Vec<EventPayload> {
                 old_head: head,
             });
             ctx.expected_head = new_head;
+            MergeOutcome {
+                events: ev,
+                git_error: None,
+            }
         }
-        _ => {
-            // the head cannot have moved (we are the only writer) → treat like a conflict and rerun
-            ev.push(EventPayload::MergeFailed {
-                reason: MergeFailureReason::Conflict,
-                details_artifact: None,
-            });
-        }
+        // we are the only writer of the integration head, so this is git trouble, not content
+        Ok(o) => requeue(
+            ev,
+            format!("merge --ff-only {}: {}", job.branch, o.stderr.trim()),
+        ),
+        Err(e) => requeue(ev, format!("merge --ff-only {}: {e}", job.branch)),
     }
-    ev
 }

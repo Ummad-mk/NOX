@@ -26,8 +26,11 @@ pub enum Msg {
     },
     /// an attempt thread finished (its worktree may now be discarded)
     Exited { task_id: String, attempt: u32 },
-    /// the merge consumer finished one item
-    MergeDone { task_id: String },
+    /// the merge consumer finished one item (`git_error`: failed for a reason other than content)
+    MergeDone {
+        task_id: String,
+        git_error: Option<String>,
+    },
 }
 
 /// Counting semaphore bounding concurrent check runs (`parallel.max_parallel_checks`).
