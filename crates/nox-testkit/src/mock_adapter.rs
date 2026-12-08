@@ -13,7 +13,7 @@
 //! ```
 //! Step keys: `delay_ms`, `progress` (messages sent during the delay), `write` {path: content},
 //! `delete` [paths], `symlink` {link: target}, `status` completed|gave_up|error, `summary`,
-//! `crash` (exit without answering), `hang` (never answer, ignore cancel), `rpc_error` {code,message}.
+//! `crash` (exit without answering), `hang` (never answer, ignore cancel), `rpc_error` {code,message,data}, `tokens` (reported in the result).
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -60,12 +60,17 @@ pub struct Step {
     pub hang: bool,
     #[serde(default)]
     pub rpc_error: Option<RpcErr>,
+    /// tokens reported in the result
+    #[serde(default)]
+    pub tokens: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RpcErr {
     pub code: i64,
     pub message: String,
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
 }
 
 impl Script {
@@ -245,7 +250,7 @@ fn run_task(
     if let Some(e) = &step.rpc_error {
         send(
             out,
-            json!({"jsonrpc":"2.0","id":id,"error":{"code":e.code,"message":e.message}}),
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":e.code,"message":e.message,"data":e.data}}),
         );
         return;
     }
@@ -254,7 +259,7 @@ fn run_task(
         json!({"jsonrpc":"2.0","id":id,"result":{
             "status": step.status.clone().unwrap_or_else(|| "completed".into()),
             "summary": step.summary.clone().unwrap_or_else(|| format!("mock edited {} file(s)", step.write.len())),
-            "tokens_in":0,"tokens_out":0}}),
+            "tokens_in":step.tokens,"tokens_out":0}}),
     );
 }
 

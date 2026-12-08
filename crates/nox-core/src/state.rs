@@ -21,6 +21,24 @@ pub struct State {
     /// merges since the last green checkpoint, in order (bisect + reset input, spec 8.7/8.8)
     #[serde(default)]
     pub merged: Vec<MergeRecord>,
+    /// capacity and health per endpoint (spec 2.14 / 8.9), from the log
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, EndpointHealth>,
+}
+
+/// What the log says about one endpoint's availability (`capacity::hold` reads it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EndpointHealth {
+    /// consecutive adapter INFRA failures (reset by any attempt that finishes normally)
+    pub failures: u32,
+    /// no grant before this (Unix ms, from `BackoffScheduled`)
+    pub backoff_until_ms: i64,
+    /// circuit open until (Unix ms); past it the circuit is half-open: one probe at a time
+    pub open_until_ms: Option<i64>,
+    /// grant times (Unix ms), last 24 h: rpm bucket and daily cap
+    pub grants: Vec<i64>,
+    /// (finish time, tokens) of attempts in the last minute: tpm bucket
+    pub tokens: Vec<(i64, u64)>,
 }
 
 /// One `MergeSucceeded` since the last green checkpoint.
@@ -182,6 +200,9 @@ pub struct CoreConfig {
     /// resource profile per endpoint (spec 8.3); absent → cloud (no RAM cost)
     #[serde(default)]
     pub endpoints: BTreeMap<String, EndpointCfg>,
+    /// how long `ModelCircuitOpened` keeps an endpoint closed to new grants
+    #[serde(default = "d_circuit_open_s")]
+    pub circuit_open_s: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,10 +225,23 @@ pub struct EndpointCfg {
     /// weights loaded once per endpoint
     #[serde(default)]
     pub ram_base_mb: u64,
+    /// grants per minute (0 = unlimited)
+    #[serde(default)]
+    pub rpm_limit: u64,
+    /// tokens per minute, from finished attempts (0 = unlimited)
+    #[serde(default)]
+    pub tpm_limit: u64,
+    /// grants per UTC date (0 = unlimited)
+    #[serde(default)]
+    pub daily_request_cap: u64,
 }
 
 fn d_infra_limit() -> u32 {
     3
+}
+
+fn d_circuit_open_s() -> u64 {
+    600
 }
 
 impl Default for CoreConfig {
@@ -236,6 +270,7 @@ impl Default for CoreConfig {
             endpoint_slots: BTreeMap::new(),
             max_infra_failures: 3,
             endpoints: BTreeMap::new(),
+            circuit_open_s: 600,
         }
     }
 }
@@ -264,6 +299,7 @@ impl State {
             attempts_run: 0,
             paused: false,
             merged: vec![],
+            endpoints: BTreeMap::new(),
         }
     }
 }

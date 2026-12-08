@@ -277,6 +277,14 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                     .unwrap_or(0);
                 t.grant_seq = event.seq;
             }
+            if let (Some(e), Some(now)) = (
+                resources.get("endpoint").and_then(|v| v.as_str()),
+                crate::capacity::ts_ms(&event.ts),
+            ) {
+                let h = s.endpoints.entry(e.to_string()).or_default();
+                h.grants.push(now);
+                crate::capacity::prune(h, now);
+            }
         }
         EventPayload::LockAcquired { task_id, locks } => {
             let holders: Vec<String> = s
@@ -387,7 +395,17 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 }
             }
         }
-        EventPayload::AttemptFinished { status, .. } => {
+        EventPayload::AttemptFinished { status, tokens, .. } => {
+            if let Some(e) = endpoint_of(&s, event) {
+                let h = s.endpoints.entry(e).or_default();
+                if *status != AdapterRunStatus::Crashed {
+                    h.failures = 0;
+                }
+                if let (Some(n), Some(now)) = (tokens, crate::capacity::ts_ms(&event.ts)) {
+                    h.tokens.push((now, *n));
+                    crate::capacity::prune(h, now);
+                }
+            }
             // produced → verifying; any other outcome is decided by the FailureClassified that follows
             if *status == AdapterRunStatus::Produced {
                 if let Some(t) = task_mut(&mut s, event) {
@@ -425,6 +443,11 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             signature,
             evidence_excerpt,
         } => {
+            if *class == FailureClass::Infra && crate::capacity::endpoint_failure(signature) {
+                if let Some(e) = endpoint_of(&s, event) {
+                    s.endpoints.entry(e).or_default().failures += 1;
+                }
+            }
             if let Some(id) = event.task_id.clone() {
                 let max_att = s.config.max_attempts_per_task.max(1);
                 let max_infra = s.config.max_infra_failures.max(1);
@@ -751,8 +774,28 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             s.resource_snapshot.sample_seq = event.seq;
             s.resource_snapshot.cpu_load_pct = *cpu_load_pct;
         }
-        EventPayload::ModelCircuitOpened { .. } | EventPayload::ModelCircuitClosed { .. } => {}
-        EventPayload::BackoffScheduled { .. } => {}
+        EventPayload::ModelCircuitOpened { model_id } => {
+            if let Some(now) = crate::capacity::ts_ms(&event.ts) {
+                let until = now + s.config.circuit_open_s as i64 * 1000;
+                s.endpoints
+                    .entry(model_id.clone())
+                    .or_default()
+                    .open_until_ms = Some(until);
+            }
+        }
+        EventPayload::ModelCircuitClosed { model_id } => {
+            let h = s.endpoints.entry(model_id.clone()).or_default();
+            h.open_until_ms = None;
+            h.failures = 0;
+        }
+        EventPayload::BackoffScheduled {
+            target, delay_ms, ..
+        } => {
+            if let Some(now) = crate::capacity::ts_ms(&event.ts) {
+                let h = s.endpoints.entry(target.clone()).or_default();
+                h.backoff_until_ms = h.backoff_until_ms.max(now + *delay_ms as i64);
+            }
+        }
         EventPayload::LessonsFetched { .. }
         | EventPayload::LessonRecorded { .. }
         | EventPayload::LessonUsed { .. } => {}
@@ -828,6 +871,16 @@ fn done_count(s: &State) -> u32 {
 
 fn task_mut<'a>(s: &'a mut State, event: &Event) -> Option<&'a mut TaskState> {
     s.tasks.get_mut(event.task_id.as_ref()?)
+}
+
+/// The endpoint the event's task is running on (its live attempt, else its routing).
+fn endpoint_of(s: &State, event: &Event) -> Option<String> {
+    let t = s.tasks.get(event.task_id.as_ref()?)?;
+    t.in_flight
+        .as_ref()
+        .map(|a| a.model_id.clone())
+        .filter(|m| !m.is_empty())
+        .or_else(|| t.model_id.clone())
 }
 
 fn deps_done(s: &State, id: &str) -> bool {

@@ -52,6 +52,26 @@ the last sample. It only grants when at least `[parallel] min_free_ram_mb` would
 holds every ready task back for 60 s, the run stops with exit 7 (`resume` continues it). Check sets
 also wait (up to 60 s, polling every second) until `min_free_ram_mb` is free before they start.
 
+### Cloud capacity: buckets, backoff, circuit breaker
+
+A cloud backend can also limit how often it is used:
+
+```toml
+[[agents.backends]]
+id = "cloud"
+rpm_limit = 60              # grants per minute (0 = unlimited)
+tpm_limit = 200000          # tokens per minute from finished attempts (0 = unlimited)
+daily_request_cap = 1000    # grants per UTC date (0 = unlimited)
+```
+
+NOX counts grants and tokens from the event log (same windows on replay). On a 429 the adapter
+puts `retry_after_s` in the error `data` when the CLI says so; otherwise NOX backs off 5, 15, 45,
+120, 300 s (+0–20 % jitter, configurable as `[parallel] backoff_s`). Five consecutive endpoint
+failures open a circuit for `[parallel] circuit_open_s` (default 10 min); a successful probe closes
+it. While an endpoint is held, or has been saturated for `reroute_after_ticks`, the task asks for
+another backend that accepts its kind. If every ready task waits on a held endpoint for
+`[limits] stall_timeout_s`, NOX notifies and pauses.
+
 | profile | command line | output |
 |---|---|---|
 | `opencode` | `opencode run --format json --auto [-m <model>] [--agent <subagent>] <prompt>` | JSON events → progress, final text, tokens |

@@ -615,6 +615,9 @@ pub enum EventPayload {
         status: AdapterRunStatus,
         summary: Option<String>,
         output_artifact: Option<ids::Hash>,
+        /// tokens the agent reported (in + out), when it did
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
     },
     DiffComputed {
         diff_artifact: Option<ids::Hash>,
