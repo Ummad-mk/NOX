@@ -61,6 +61,7 @@ whether its agent CLI is on `PATH`, and the subagent charters.
 [subagents]
 enabled = true
 source = "https://github.com/Ummad-mk/X-agents"   # or a local directory
+ref = ""                      # branch, tag or commit; empty = default branch
 implement = "modular-coder"   # also used for stub tasks
 refactor = "modular-coder"
 test = "test-writer"
@@ -68,8 +69,28 @@ docs = "doc-writer"
 config = "devops"
 ```
 
-`nox subagents --sync` clones or updates a git source into `.nox/cache/x-agents`; runs never touch
-the network for this. `nox subagents` shows the mapping and flags missing charters.
+`nox subagents --sync` fetches a git source (at `ref`) into `.nox/cache/x-agents`, records the
+commit and a hash of every entry in `.nox/subagents.lock`, and prints what was added, removed or
+changed since the previous sync. Runs never touch the network: they check the cache out at the
+locked commit, so a project keeps the same charters until you sync again.
+
+The source is read generically, so agents, skills and commands added upstream later need no NOX
+change:
+
+- agents: `agents/**/*.md` (or `agent/`; a flat repository of `*.md` files also works);
+- skills: `skills/<id>/SKILL.md` plus everything else in that directory;
+- commands: `commands/*.md`.
+
+Frontmatter keys NOX does not use are kept, not rejected; a BOM and CRLF line endings are fine.
+
+| Command | Shows |
+| --- | --- |
+| `nox subagents [--sync]` | task kind → agent mapping, missing agents |
+| `nox subagents list` | every agent, skill and command |
+| `nox subagents show <id>` | one entry in full |
+
+A mapped agent that the catalog does not have is a warning (in `nox subagents`, `nox doctor` and
+the run output); the task runs without a charter.
 
 - **OpenCode backends:** the charter is installed in the attempt worktree as
   `.opencode/agent/nox-<name>.md` (`mode: primary`) and selected with `--agent nox-<name>`. It is

@@ -97,11 +97,22 @@ enum Cmd {
     Replay,
     /// Show the task-kind → subagent charter mapping; `--sync` clones/pulls `[subagents] source`.
     Subagents {
+        /// fetch `[subagents] source` (at `ref`) and record `.nox/subagents.lock`
         #[arg(long)]
         sync: bool,
+        #[command(subcommand)]
+        action: Option<SubagentsCmd>,
     },
     /// Version info.
     Version,
+}
+
+#[derive(Subcommand)]
+enum SubagentsCmd {
+    /// Every agent, skill and command in the catalog.
+    List,
+    /// One agent, skill or command in full.
+    Show { id: String },
 }
 
 fn out(json: bool, obj: serde_json::Value, human: &str) {
@@ -167,8 +178,20 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Retry { task } => print_report(json, &exec::task_command(&project, &task, true)),
         Cmd::Abandon { task } => print_report(json, &exec::task_command(&project, &task, false)),
         Cmd::Replay => print_report(json, &exec::replay(&project)),
-        Cmd::Subagents { sync } => {
-            print_report(json, &nox_runtime::subagents::command(&project, sync))
+        Cmd::Subagents { sync, action } => {
+            use nox_runtime::subagents::Action;
+            let action = match action {
+                None => Action::Status { sync },
+                Some(SubagentsCmd::List) => Action::List,
+                Some(SubagentsCmd::Show { id }) => Action::Show(id),
+            };
+            if sync && !matches!(action, Action::Status { .. }) {
+                let r = nox_runtime::subagents::command(&project, Action::Status { sync: true });
+                if r.code != EX_OK {
+                    return print_report(json, &r);
+                }
+            }
+            print_report(json, &nox_runtime::subagents::command(&project, action))
         }
     }
 }

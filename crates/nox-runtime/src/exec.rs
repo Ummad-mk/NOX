@@ -184,7 +184,7 @@ struct Engine<'o> {
     artifacts: ArtifactStore,
     cfg: Config,
     backends: Vec<BackendSpec>,
-    charters: Vec<(nox_protocol::TaskKind, crate::subagents::Charter)>,
+    subagents: crate::subagents::Resolved,
     run_id: i64,
     state: State,
     cards: BTreeMap<String, TaskCard>,
@@ -1011,11 +1011,7 @@ impl Engine<'_> {
                 evidence.trim()
             )
         });
-        let charter = self
-            .charters
-            .iter()
-            .find(|(k, _)| *k == card.kind)
-            .map(|(_, c)| c.clone());
+        let charter = self.subagents.for_task(&card).cloned();
         let (setup_files, env, prompt_charter) = match &charter {
             Some(c) if backend.profile == "opencode" => (
                 vec![(
@@ -1797,7 +1793,7 @@ fn start(
             "no run yet; start one with `nox plan \"<goal>\"`",
         ));
     }
-    let charters = crate::subagents::resolve(root, &cfg);
+    let subagents = crate::subagents::resolve(root, &cfg);
     let core = core_config(&cfg, &backends);
     let loaded = load(&store, Some(&artifacts), run_id, core)
         .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
@@ -1873,7 +1869,7 @@ fn start(
         artifacts,
         cfg,
         backends,
-        charters,
+        subagents,
         run_id,
         state: loaded.state,
         cards: loaded.cards,
@@ -1914,11 +1910,18 @@ fn start(
             names.join(", ")
         ),
     );
-    if !eng.charters.is_empty() {
+    for w in eng.subagents.warnings.clone() {
+        eng.line(
+            json!({"type":"subagents_warning","message":w}),
+            format!("warning: {w}"),
+        );
+    }
+    if !eng.subagents.is_empty() {
         let map: Vec<String> = eng
-            .charters
+            .subagents
+            .by_kind
             .iter()
-            .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.name))
+            .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.id))
             .collect();
         eng.line(
             json!({"type":"subagents","charters":map}),

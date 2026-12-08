@@ -65,7 +65,7 @@ fn subagents_command_shows_mapping_and_missing_charters() {
     let p = project("subcmd", &[]);
     charters(&p.dir.join("x-agents"));
     p.config(1, "[subagents]\nsource = \"x-agents\"\n");
-    let r = subagents::command(&p.dir, true);
+    let r = subagents::command(&p.dir, subagents::Action::Status { sync: true });
     assert_eq!(r.code, 0);
     let row = |kind: &str| {
         r.lines
@@ -134,4 +134,321 @@ fn doctor_rows_cover_backends_and_their_agent_clis() {
     assert!(diag
         .iter()
         .any(|(n, s, d)| *n == "backend" && *s == "PASS" && d.starts_with("mine")));
+}
+
+/// The layout of the X-agents repository: frontmatter with keys NOX ignores, a `Skills:` loadout
+/// line, skill directories with references, commands with a BOM and CRLF.
+fn upstream(dir: &Path) {
+    let w = |p: &str, c: &str| {
+        let f = dir.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, c).unwrap();
+    };
+    w(
+        "agents/modular-coder.md",
+        "---\ndescription: \"Writes small modules\"\nmode: subagent\ncolor: \"#22c55e\"\npermissions:\n  - action: skill\n    pattern: \"*\"\n    behavior: allow\n---\n\nYou are MODULAR-CODER.\nOwns: modules under src/\n- Skills: clean-code, git-ops\n",
+    );
+    w(
+        "agents/test-writer.md",
+        "---\ndescription: Tests\n---\nYou are TEST-WRITER.\n",
+    );
+    w("agents/README.md", "index\n");
+    w(
+        "skills/clean-code/SKILL.md",
+        "---\nname: clean-code\ndescription: Keep functions small\nlicense: MIT\nmetadata:\n  author: x\n---\n# Clean code\nRules.\n",
+    );
+    w("skills/clean-code/references/naming.md", "names\n");
+    w(
+        "skills/git-ops/SKILL.md",
+        "---\nname: git-ops\ndescription: Git hygiene\n---\nCommit small.\n",
+    );
+    w("skills/not-a-skill/notes.md", "no SKILL.md here\n");
+    w(
+        "commands/ship.md",
+        "\u{feff}---\r\ndescription: Ship it\r\nagent: modular-coder\r\nsubagent: true\r\n---\r\nRun the release.\r\n",
+    );
+}
+
+#[test]
+fn upstream_layout_is_read_generically() {
+    let d = std::env::temp_dir().join(format!("nox-5a-upstream-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    upstream(&d);
+    let c = subagents::Catalog::scan(&d);
+    let ids: Vec<&str> = c.agents.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["modular-coder", "test-writer"]);
+    let a = c.agent("modular-coder").unwrap();
+    assert_eq!(a.description, "Writes small modules");
+    assert_eq!(a.mode, "subagent");
+    assert_eq!(a.skills, ["clean-code", "git-ops"]);
+    assert_eq!(a.extra["color"], "#22c55e");
+    assert!(a.extra["permissions"].contains("behavior: allow"));
+    assert!(a.duties().contains("Owns: modules"));
+    assert_eq!(a.path, "agents/modular-coder.md");
+    let f = a.opencode_agent_file();
+    assert!(!f.contains("color") && !f.contains("permissions"), "{f}");
+
+    let skills: Vec<&str> = c.skills.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(skills, ["clean-code", "git-ops"]);
+    assert_eq!(
+        c.skill("clean-code").unwrap().description,
+        "Keep functions small"
+    );
+    assert!(c
+        .skill("clean-code")
+        .unwrap()
+        .dir
+        .join("references/naming.md")
+        .is_file());
+
+    let cmd = c.command("ship").unwrap();
+    assert_eq!(
+        (
+            cmd.description.as_str(),
+            cmd.agent.as_str(),
+            cmd.body.as_str()
+        ),
+        ("Ship it", "modular-coder", "Run the release.")
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn future_layouts_are_accepted() {
+    let d = std::env::temp_dir().join(format!("nox-5a-future-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let w = |p: &str, c: &str| {
+        let f = d.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, c).unwrap();
+    };
+    // nested groups, unknown keys, list syntaxes, a skill whose directory differs from its name
+    w(
+        "agents/team/data/etl-builder.md",
+        "---\ndescription: >\n  Builds pipelines\nmodel: some/model\ntools: [read, write]\nskills: [sql-style, \"clean-code\"]\n---\nYou are ETL.\n",
+    );
+    w(
+        "agents/reviewer.md",
+        "---\r\ndescription: Reviews\r\nskills:\r\n  - clean-code\r\n  - security\r\n---\r\nReview.\r\n",
+    );
+    w(
+        "skill/sql/SKILL.md",
+        "---\nname: sql-style\n---\nUse CTEs.\n",
+    );
+    let c = subagents::Catalog::scan(&d);
+    let etl = c.agent("etl-builder").unwrap();
+    assert_eq!(etl.skills, ["sql-style", "clean-code"]);
+    assert_eq!(etl.extra["model"], "some/model");
+    assert_eq!(etl.extra["tools"], "[read, write]");
+    assert_eq!(etl.path, "agents/team/data/etl-builder.md");
+    assert_eq!(
+        c.agent("reviewer").unwrap().skills,
+        ["clean-code", "security"]
+    );
+    assert_eq!(c.agent("reviewer").unwrap().body, "Review.");
+    assert_eq!(c.skill("sql-style").unwrap().body, "Use CTEs.");
+    let _ = std::fs::remove_dir_all(&d);
+
+    // a flat repository of charters
+    let flat = std::env::temp_dir().join(format!("nox-5a-flat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&flat);
+    std::fs::create_dir_all(&flat).unwrap();
+    for f in [
+        "README.md",
+        "AGENTS.md",
+        "LICENSE.md",
+        "planner.md",
+        "coder.md",
+    ] {
+        std::fs::write(flat.join(f), "x\n").unwrap();
+    }
+    let ids: Vec<String> = subagents::Catalog::scan(&flat)
+        .agents
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(ids, ["coder", "planner"]);
+    let _ = std::fs::remove_dir_all(&flat);
+}
+
+fn commit_all(dir: &Path, msg: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=U",
+            "-c",
+            "user.email=u@x",
+            "commit",
+            "-q",
+            "-m",
+            msg,
+        ],
+    );
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn sync_line(r: &nox_runtime::planning::Report) -> serde_json::Value {
+    assert_eq!(
+        r.code,
+        0,
+        "{:?}",
+        r.lines.iter().map(|l| &l.json).collect::<Vec<_>>()
+    );
+    r.lines
+        .iter()
+        .find(|l| l.json["type"] == "subagents_synced")
+        .unwrap()
+        .json
+        .clone()
+}
+
+#[test]
+fn git_source_is_pinned_by_the_lock_and_sync_reports_changes() {
+    let p = project("subgit", &[]);
+    let up = p
+        .dir
+        .with_file_name(format!("nox-5a-upstream-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&up);
+    upstream(&up);
+    git(&up, &["init", "-q", "-b", "main"]);
+    let c1 = commit_all(&up, "v1");
+    git(&up, &["tag", "v1"]);
+    let url = format!("file://{}", up.display());
+    p.config(1, &format!("[subagents]\nsource = \"{url}\"\n"));
+
+    let s = sync_line(&subagents::command(
+        &p.dir,
+        subagents::Action::Status { sync: true },
+    ));
+    assert_eq!(s["commit"], c1.as_str());
+    assert!(s["added"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("agent:modular-coder")));
+    assert!(s["added"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("skill:clean-code")));
+    let lock = subagents::read_lock(&p.dir).unwrap();
+    assert_eq!(
+        (
+            lock.commit.as_str(),
+            lock.agents,
+            lock.skills,
+            lock.commands
+        ),
+        (c1.as_str(), 2, 2, 1)
+    );
+
+    // upstream adds an agent, removes a command and edits a charter
+    std::fs::write(up.join("agents/doc-writer.md"), "You are DOCS.\n").unwrap();
+    std::fs::remove_file(up.join("commands/ship.md")).unwrap();
+    std::fs::write(
+        up.join("agents/test-writer.md"),
+        "You are TEST-WRITER v2.\n",
+    )
+    .unwrap();
+    let c2 = commit_all(&up, "v2");
+
+    // a run never fetches: still the locked commit
+    let cfg = Config::load_project(&p.dir).unwrap();
+    assert!(subagents::resolve(&p.dir, &cfg)
+        .catalog
+        .agent("doc-writer")
+        .is_none());
+
+    let s = sync_line(&subagents::command(
+        &p.dir,
+        subagents::Action::Status { sync: true },
+    ));
+    assert_eq!(s["commit"], c2.as_str());
+    assert_eq!(s["added"], json!(["agent:doc-writer"]));
+    assert_eq!(s["removed"], json!(["command:ship"]));
+    assert_eq!(s["changed"], json!(["agent:test-writer"]));
+    assert!(subagents::resolve(&p.dir, &cfg)
+        .catalog
+        .agent("doc-writer")
+        .is_some());
+
+    // the cache drifting away from the lock is undone at run time
+    let cache = p.dir.join(subagents::CACHE_DIR);
+    let mut lock = subagents::read_lock(&p.dir).unwrap();
+    git(&cache, &["fetch", "-q", "--depth", "1", "origin", "v1"]);
+    git(&cache, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+    assert_eq!(git(&cache, &["rev-parse", "HEAD"]), c1);
+    let r = subagents::resolve(&p.dir, &cfg);
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("locked commit")),
+        "{:?}",
+        r.warnings
+    );
+    assert_eq!(git(&cache, &["rev-parse", "HEAD"]), c2);
+    assert!(r.catalog.agent("doc-writer").is_some());
+
+    // a pinned ref
+    p.config(
+        1,
+        &format!("[subagents]\nsource = \"{url}\"\nref = \"v1\"\n"),
+    );
+    let s = sync_line(&subagents::command(
+        &p.dir,
+        subagents::Action::Status { sync: true },
+    ));
+    assert_eq!(s["commit"], c1.as_str());
+    assert_eq!(s["ref"], "v1");
+    assert_eq!(s["removed"], json!(["agent:doc-writer"]));
+    lock = subagents::read_lock(&p.dir).unwrap_or(lock);
+    assert_eq!(lock.git_ref, "v1");
+    let _ = std::fs::remove_dir_all(&up);
+}
+
+#[test]
+fn list_and_show_cover_agents_skills_and_commands() {
+    let p = project("sublist", &[]);
+    upstream(&p.dir.join("x-agents"));
+    p.config(1, "[subagents]\nsource = \"x-agents\"\n");
+    let r = subagents::command(&p.dir, subagents::Action::List);
+    assert_eq!(r.code, 0);
+    let of = |t: &str| -> Vec<String> {
+        r.lines
+            .iter()
+            .filter(|l| l.json["type"] == t)
+            .map(|l| l.json["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(of("agent"), ["modular-coder", "test-writer"]);
+    assert_eq!(of("skill"), ["clean-code", "git-ops"]);
+    assert_eq!(of("command"), ["ship"]);
+
+    let r = subagents::command(&p.dir, subagents::Action::Show("modular-coder".into()));
+    let l = r.lines.last().unwrap();
+    assert_eq!(l.json["skills"], json!(["clean-code", "git-ops"]));
+    assert!(l.human.contains("You are MODULAR-CODER."));
+    let r = subagents::command(&p.dir, subagents::Action::Show("git-ops".into()));
+    assert_eq!(r.lines.last().unwrap().json["type"], "skill");
+    let r = subagents::command(&p.dir, subagents::Action::Show("nope".into()));
+    assert_eq!(r.code, 2);
+}
+
+#[test]
+fn a_missing_agent_is_a_warning_not_a_failure() {
+    let p = project("submissing", &[]);
+    upstream(&p.dir.join("x-agents"));
+    p.config(
+        1,
+        "[subagents]\nsource = \"x-agents\"\nimplement = \"ghost\"\n",
+    );
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    let run = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert!(lines
+        .iter()
+        .any(|l| l["type"] == "subagents_warning"
+            && l["message"].as_str().unwrap().contains("`ghost`")));
+    let prompt =
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
+    assert!(!prompt.contains("You are"), "{prompt}");
 }

@@ -86,6 +86,9 @@ pub struct Subagents {
     /// local directory or git URL; empty → no subagents
     #[serde(default)]
     pub source: String,
+    /// branch, tag or commit of a git `source` (empty → the remote's default branch)
+    #[serde(default, rename = "ref")]
+    pub git_ref: String,
     #[serde(default = "d_modular_coder")]
     pub implement: String,
     #[serde(default = "d_modular_coder")]
@@ -102,6 +105,7 @@ impl Default for Subagents {
         Self {
             enabled: true,
             source: String::new(),
+            git_ref: String::new(),
             implement: d_modular_coder(),
             refactor: d_modular_coder(),
             test: d_test_writer(),
