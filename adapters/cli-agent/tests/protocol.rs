@@ -1,7 +1,7 @@
 //! `nox-cli-agent` against fake agent CLIs: JSON events → progress/result, error classification,
 //! cancel, `--exec` templates. Offline; the fakes are shell scripts.
 
-use nox_cli_agent::{error_code, expand, Collected, Profile};
+use nox_cli_agent::{error_code, expand, retry_after_s, Collected, Profile};
 use nox_protocol::rpc_error;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -321,4 +321,13 @@ fn opencode_error_event_without_message_still_fails() {
         r#"{"type":"error","error":{"type":"x"}}"#,
     );
     assert_eq!(c.error.as_deref(), Some("agent error"));
+}
+
+#[test]
+fn retry_after_parses_common_wordings() {
+    assert_eq!(retry_after_s("Retry-After: 30"), Some(30));
+    assert_eq!(retry_after_s("please try again in 20 seconds"), Some(20));
+    assert_eq!(retry_after_s("retry in 2m"), Some(120));
+    assert_eq!(retry_after_s("retry after 1.5s"), Some(2));
+    assert_eq!(retry_after_s("nothing here"), None);
 }

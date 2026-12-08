@@ -248,6 +248,15 @@ fn finished(status: AdapterRunStatus, summary: impl Into<String>) -> EventPayloa
         status,
         summary: (!s.is_empty()).then(|| tail(&s, 500)),
         output_artifact: None,
+        tokens: None,
+    }
+}
+
+/// `retry_after_s` from a rate-limit error's `data` (spec 2.13 error codes).
+fn retry_after_s(o: &RunOutcome) -> Option<u64> {
+    match o {
+        RunOutcome::RpcError(e) => e.data.as_ref()?.get("retry_after_s")?.as_u64(),
+        _ => None,
     }
 }
 
@@ -402,6 +411,7 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     let stderr = host.stderr_tail();
     host.shutdown(Duration::from_secs(2));
 
+    let tokens: Option<u64>;
     let summary = match outcome {
         // whoever cancelled decides what happens to the task
         RunOutcome::Cancelled => return,
@@ -433,10 +443,19 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
                 RunOutcome::RpcError(e) => format!("INFRA:rpc{}", e.code),
                 _ => "INFRA:adapter_crashed".into(),
             };
-            send(vec![
+            let mut events = vec![
                 finished(AdapterRunStatus::Crashed, &detail),
                 failure(FailureClass::Infra, &sig, &detail),
-            ]);
+            ];
+            // the provider said when to come back (HTTP Retry-After): that replaces the schedule
+            if let Some(s) = retry_after_s(&o) {
+                events.push(EventPayload::BackoffScheduled {
+                    target: job.backend.id.clone(),
+                    delay_ms: s * 1000,
+                    reason: "retry_after".into(),
+                });
+            }
+            send(events);
             return;
         }
         RunOutcome::RpcError(e) if e.code == rpc_error::AGENT_ENV => {
@@ -459,7 +478,24 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
             return;
         }
         RunOutcome::Crashed { .. } => unreachable!("crash is infra"),
-        RunOutcome::Completed(r) => r.summary,
+        RunOutcome::Completed(r) => {
+            tokens = Some(r.tokens_in + r.tokens_out).filter(|n| *n > 0);
+            r.summary
+        }
+    };
+    let finished = |status, summary: &str| match finished(status, summary) {
+        EventPayload::AttemptFinished {
+            status,
+            summary,
+            output_artifact,
+            ..
+        } => EventPayload::AttemptFinished {
+            status,
+            summary,
+            output_artifact,
+            tokens,
+        },
+        e => e,
     };
     if cancelled() {
         return;

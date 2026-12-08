@@ -209,6 +209,33 @@ fn clip(s: &str, n: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+/// Seconds a rate-limited provider asked to wait: "Retry-After: 30", "retry after 30s",
+/// "try again in 20 seconds", "retry in 2m", "please retry in 1.5s".
+pub fn retry_after_s(msg: &str) -> Option<u64> {
+    let m = msg.to_lowercase();
+    for key in ["retry-after", "retry after", "try again in", "retry in"] {
+        let Some(i) = m.find(key) else { continue };
+        let rest = m[i + key.len()..].trim_start_matches([':', ' ', '"', '=']);
+        let num: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let Ok(n) = num.parse::<f64>() else { continue };
+        let unit = rest[num.len()..].trim_start();
+        let secs = if unit.starts_with("ms") || unit.starts_with("millisecond") {
+            n / 1000.0
+        } else if unit.starts_with('m') && !unit.starts_with("ms") {
+            n * 60.0
+        } else if unit.starts_with('h') {
+            n * 3600.0
+        } else {
+            n
+        };
+        return Some(secs.ceil().max(1.0) as u64);
+    }
+    None
+}
+
 /// JSON-RPC error code for an agent failure message.
 pub fn error_code(msg: &str) -> i64 {
     let m = msg.to_lowercase();
@@ -312,10 +339,13 @@ fn run_task(
         )
     };
     let fail = |code: i64, msg: &str| {
-        send(
-            out,
-            json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":clip(msg, 500)}}),
-        )
+        let mut error = json!({"code":code,"message":clip(msg, 500)});
+        if code == rpc_error::RATE_LIMITED {
+            if let Some(s) = retry_after_s(msg) {
+                error["data"] = json!({ "retry_after_s": s });
+            }
+        }
+        send(out, json!({"jsonrpc":"2.0","id":id,"error":error}))
     };
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])

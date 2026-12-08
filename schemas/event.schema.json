@@ -752,6 +752,15 @@
                 "string",
                 "null"
               ]
+            },
+            "tokens": {
+              "description": "tokens the agent reported (in + out), when it did",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [

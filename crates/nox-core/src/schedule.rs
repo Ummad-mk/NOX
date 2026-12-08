@@ -1,6 +1,7 @@
 //! `schedule::tick` (NOX spec 8.3), pure: caps, conflicts against active ∪ granted-this-tick,
 //! `SelectModel` before dispatch, per-endpoint slots, RAM guard, all-or-nothing locks,
-//! starvation guard (`skipped_ticks` → `head_reservation`).
+//! starvation guard (`skipped_ticks` → `head_reservation`), endpoint capacity holds (buckets,
+//! backoff, circuit) and rerouting a task whose endpoint stays saturated.
 
 use crate::state::{State, TaskState};
 use nox_protocol::{Command, TaskStatus, Timestamp};
@@ -140,7 +141,7 @@ pub fn tick(state: &State, now: &Timestamp) -> Vec<Command> {
 }
 
 /// `schedule::tick` (spec 8.3). Pure apart from updating `memo`.
-pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<Command> {
+pub fn tick_with(state: &State, now: &Timestamp, memo: &mut SchedMemo) -> Vec<Command> {
     if state.run.status != nox_protocol::RunStatus::Running || state.paused {
         return vec![];
     }
@@ -151,6 +152,7 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
         .max(1) as usize;
     let in_flight = in_flight(state);
     let w = weights(state);
+    let now_ms = crate::capacity::ts_ms(now).unwrap_or(0);
 
     let mut ready: Vec<&TaskState> = state
         .tasks
@@ -218,8 +220,10 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
                 }
             }
         }
-        let used = slots_in_use(state, &model) + granted_slots.get(&model).copied().unwrap_or(0);
+        let extra = granted_slots.get(&model).copied().unwrap_or(0);
+        let used = slots_in_use(state, &model) + extra;
         let slot_ok = used < slots_for(state, &model);
+        let held = crate::capacity::hold(state, &model, now_ms, extra);
         let need = crate::ledger::grant_ram(
             state,
             &model,
@@ -234,11 +238,24 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
                 .any(|u| u.id != t.id && u.locks_held.contains(l))
                 && !granted.iter().any(|u| u.locks.contains(l))
         });
-        if !(slot_ok && ram_ok && locks_ok) {
+        if !(slot_ok && ram_ok && locks_ok) || held.is_some() {
             let n = memo.skipped_ticks.entry(t.id.clone()).or_default();
             *n += 1;
             if *n >= cfg.starvation_ticks.max(1) && memo.head_reservation.is_none() {
                 memo.head_reservation = Some(t.id.clone());
+            }
+            // the endpoint, not this task, is the bottleneck: ask for another one that accepts the
+            // task (the runtime keeps the current routing when none is free)
+            let saturated = !slot_ok || held.is_some();
+            let now_too = held.map(|h| h.reroute_now()).unwrap_or(false);
+            if saturated && (now_too || (*n).is_multiple_of(cfg.reroute_after_ticks.max(1))) {
+                let mut exclude = t.excluded_models.clone();
+                exclude.push(model.clone());
+                cmds.push(Command::SelectModel {
+                    task_id: t.id.clone(),
+                    attempt: t.attempts_total + 1,
+                    exclude,
+                });
             }
             continue;
         }

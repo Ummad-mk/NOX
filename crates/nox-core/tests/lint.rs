@@ -312,6 +312,7 @@ fn arb_event() -> impl proptest::strategy::Strategy<Value = Event> {
                 status: AdapterRunStatus::Crashed,
                 summary: None,
                 output_artifact: None,
+                tokens: None,
             },
             4 => EventPayload::ChecksFinished {
                 phase: CheckPhase::PreMerge,

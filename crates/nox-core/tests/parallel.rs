@@ -182,7 +182,7 @@ impl Sim {
     }
 
     fn tick(&mut self) -> bool {
-        let cmds = schedule::tick_with(&self.s, &"now".into(), &mut self.memo);
+        let cmds = schedule::tick_with(&self.s, &"2026-12-08T00:00:00.000Z".into(), &mut self.memo);
         let mut acted = false;
         for c in cmds {
             match c {
@@ -287,6 +287,7 @@ impl Sim {
                         status: AdapterRunStatus::Crashed,
                         summary: None,
                         output_artifact: None,
+                        tokens: None,
                     },
                 );
                 self.apply(
@@ -307,6 +308,7 @@ impl Sim {
                     status: AdapterRunStatus::Produced,
                     summary: None,
                     output_artifact: None,
+                    tokens: None,
                 },
             );
             let pass = self.rand(100) >= self.cfg.fail_pct;
@@ -535,6 +537,7 @@ proptest! {
                     context_window_tokens: 16_000,
                     ram_per_1k_ctx_mb: per_1k[i],
                     ram_base_mb: base[i],
+                    ..Default::default()
                 },
             );
         }
@@ -612,6 +615,7 @@ fn ram_ledger_counts_grants_since_the_sample() {
             context_window_tokens: 16_000,
             ram_per_1k_ctx_mb: 200,
             ram_base_mb: 5000,
+            ..Default::default()
         },
     );
     sim.sample(8_000);
@@ -895,6 +899,7 @@ fn to_queue(sim: &mut Sim, id: &str) -> u32 {
             status: AdapterRunStatus::Produced,
             summary: None,
             output_artifact: None,
+            tokens: None,
         },
     );
     sim.apply(
@@ -1028,4 +1033,53 @@ fn ladder_for_task_uses_available_rungs_only() {
     t.attempts_counted = 3;
     let (_, to, _) = for_task(&t, FailureClass::TestAssert, "z", 4).unwrap();
     assert_eq!(to, 7);
+}
+
+#[test]
+fn saturated_endpoint_asks_for_another_model() {
+    let mut sim = setup(
+        &[SimTask {
+            deps: vec![],
+            writes: vec![0],
+            lock: None,
+            difficulty: 1,
+        }],
+        SimCfg {
+            cap: 1,
+            endpoints: vec![1, 1],
+            fail_pct: 0,
+            infra_pct: 0,
+            seed: 1,
+        },
+    );
+    sim.s.config.reroute_after_ticks = 2;
+    // route to m0, then open its circuit
+    sim.apply(
+        Some("T1"),
+        None,
+        EventPayload::ModelSelected {
+            model_id: "m0".into(),
+            level: 4,
+            edit_format: EditFormat::WholeFile,
+            candidates_k: 1,
+            reasons: vec![],
+            rng_seed: 0,
+        },
+    );
+    sim.apply(
+        None,
+        None,
+        EventPayload::ModelCircuitOpened {
+            model_id: "m0".into(),
+        },
+    );
+    let cmds = schedule::tick_with(&sim.s, &"2026-12-08T00:00:00.000Z".into(), &mut sim.memo);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            Command::SelectModel { task_id, exclude, .. }
+                if task_id == "T1" && exclude.iter().any(|e| e == "m0")
+        )),
+        "{cmds:#?}"
+    );
 }

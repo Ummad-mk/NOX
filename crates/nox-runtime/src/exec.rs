@@ -85,6 +85,7 @@ pub fn core_config(cfg: &Config, backends: &[BackendSpec]) -> CoreConfig {
             .iter()
             .map(|b| (b.id.clone(), b.resources.clone()))
             .collect(),
+        circuit_open_s: cfg.parallel.circuit_open_s,
         ..CoreConfig::default()
     }
 }
@@ -220,6 +221,8 @@ struct Engine<'o> {
     human_stop: Option<String>,
     last_sample: Instant,
     ram_wait_since: Option<Instant>,
+    /// since when every ready task waits on a held endpoint (circuit, backoff, bucket)
+    capacity_wait_since: Option<Instant>,
 }
 
 type Batch = Vec<(Option<String>, Option<u32>, EventPayload)>;
@@ -1003,6 +1006,7 @@ impl Engine<'_> {
                         status: AdapterRunStatus::Crashed,
                         summary: Some("task card missing".into()),
                         output_artifact: None,
+                        tokens: None,
                     },
                     worker::failure(FailureClass::Env, "ENV:no_card", "task card missing"),
                 ],
@@ -1090,6 +1094,7 @@ impl Engine<'_> {
                 let stub = self.stub_hits.remove(&(task_id.clone(), attempt));
                 if live {
                     let events = self.shape_failure(&task_id, events, stub);
+                    let events = self.capacity_events(&task_id, events);
                     let conflict = events.iter().any(|e| {
                         matches!(
                             e,
@@ -1184,9 +1189,28 @@ impl Engine<'_> {
                         let Some(task) = self.state.tasks.get(&task_id).cloned() else {
                             continue;
                         };
-                        match backends::select(&self.backends, &self.state, &task, &exclude) {
+                        let now =
+                            nox_core::capacity::ts_ms(&nox_store::now_rfc3339_ms()).unwrap_or(0);
+                        // a task that already has a backend asks because that one is saturated
+                        let current = task
+                            .model_id
+                            .clone()
+                            .filter(|_| self.state.router_decisions.contains_key(&task_id));
+                        let picked = match &current {
+                            Some(_) => {
+                                backends::reroute(&self.backends, &self.state, &task, &exclude, now)
+                            }
+                            None => {
+                                backends::select(&self.backends, &self.state, &task, &exclude, now)
+                            }
+                        };
+                        match picked {
                             Some(b) => {
                                 let id = b.id.clone();
+                                let reason = match &current {
+                                    Some(old) => format!("rerouted: `{old}` saturated or held"),
+                                    None => "backend with most free slots".into(),
+                                };
                                 self.emit_task(
                                     &task_id,
                                     None,
@@ -1195,11 +1219,13 @@ impl Engine<'_> {
                                         level: task.level.clamp(1, 5),
                                         edit_format: EditFormat::WholeFile,
                                         candidates_k: 1,
-                                        reasons: vec!["backend with most free slots".into()],
+                                        reasons: vec![reason],
                                         rng_seed: 0,
                                     }],
                                 );
                             }
+                            // nothing better: keep waiting for the current backend
+                            None if current.is_some() => {}
                             None => self.emit_task(
                                 &task_id,
                                 None,
@@ -1339,6 +1365,129 @@ impl Engine<'_> {
                 w.cancel.store(true, Ordering::SeqCst);
             }
         }
+    }
+
+    /// Backoff and circuit events that follow a worker batch (spec 2.11.3 INFRA row, 8.9): an
+    /// endpoint failure schedules a backoff (unless the provider sent Retry-After), the n-th in a
+    /// row opens the circuit, a failed half-open probe reopens it, a good probe closes it.
+    fn capacity_events(
+        &mut self,
+        task_id: &str,
+        mut events: Vec<EventPayload>,
+    ) -> Vec<EventPayload> {
+        let Some(endpoint) = self.state.tasks.get(task_id).and_then(|t| {
+            t.in_flight
+                .as_ref()
+                .map(|a| a.model_id.clone())
+                .filter(|m| !m.is_empty())
+                .or_else(|| t.model_id.clone())
+        }) else {
+            return events;
+        };
+        let health = self
+            .state
+            .endpoints
+            .get(&endpoint)
+            .cloned()
+            .unwrap_or_default();
+        let now = nox_core::capacity::ts_ms(&nox_store::now_rfc3339_ms()).unwrap_or(0);
+        let half_open = health.open_until_ms.map(|u| now >= u).unwrap_or(false);
+        let p = self.cfg.parallel.clone();
+        let failed = events.iter().find_map(|e| match e {
+            EventPayload::FailureClassified {
+                class: FailureClass::Infra,
+                signature,
+                ..
+            } if nox_core::capacity::endpoint_failure(signature) => Some(signature.clone()),
+            _ => None,
+        });
+        if let Some(sig) = failed {
+            let n = health.failures + 1;
+            let retry_after = events
+                .iter()
+                .any(|e| matches!(e, EventPayload::BackoffScheduled { .. }));
+            let step = (n as usize - 1).min(p.backoff_s.len().saturating_sub(1));
+            let base_ms = p.backoff_s.get(step).copied().unwrap_or(0) * 1000;
+            if !retry_after && base_ms > 0 {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as u64)
+                    .unwrap_or(0);
+                events.push(EventPayload::BackoffScheduled {
+                    target: endpoint.clone(),
+                    delay_ms: base_ms + base_ms * (nanos % 21) / 100,
+                    reason: sig,
+                });
+            }
+            let trips = health.open_until_ms.is_none()
+                && p.circuit_failures > 0
+                && n >= p.circuit_failures;
+            if trips || half_open {
+                events.push(EventPayload::ModelCircuitOpened {
+                    model_id: endpoint.clone(),
+                });
+                self.line(
+                    json!({"type":"circuit_opened","endpoint":endpoint,"failures":n,"open_s":p.circuit_open_s}),
+                    format!(
+                        "⚠ backend `{endpoint}` failed {n} time(s) in a row: no new attempts there for {}s; its tasks move to other backends that accept them",
+                        p.circuit_open_s
+                    ),
+                );
+            }
+        } else if half_open
+            && events.iter().any(|e| {
+                matches!(e, EventPayload::AttemptFinished { status, .. } if *status != AdapterRunStatus::Crashed)
+            })
+        {
+            events.push(EventPayload::ModelCircuitClosed {
+                model_id: endpoint.clone(),
+            });
+            self.line(
+                json!({"type":"circuit_closed","endpoint":endpoint}),
+                format!("backend `{endpoint}` answered again: circuit closed"),
+            );
+        }
+        events
+    }
+
+    /// Every ready task waits on a held endpoint and nothing runs: after `stall_timeout_s`, notify
+    /// and pause (spec 8.9 endpoint failure).
+    fn capacity_stall(&mut self) {
+        let now = nox_core::capacity::ts_ms(&nox_store::now_rfc3339_ms()).unwrap_or(0);
+        let ready: Vec<(String, Option<nox_core::capacity::Hold>)> = self
+            .state
+            .tasks
+            .values()
+            .filter(|t| t.in_flight.is_none() && t.ready(&self.state.tasks))
+            .map(|t| {
+                let hold = t
+                    .model_id
+                    .as_deref()
+                    .and_then(|m| nox_core::capacity::hold(&self.state, m, now, 0));
+                (t.id.clone(), hold)
+            })
+            .collect();
+        if ready.is_empty() || ready.iter().any(|(_, h)| h.is_none()) {
+            self.capacity_wait_since = None;
+            return;
+        }
+        let since = *self.capacity_wait_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < Duration::from_secs(self.state.config.stall_timeout_s.max(1)) {
+            return;
+        }
+        self.capacity_wait_since = None;
+        let why: Vec<String> = ready
+            .iter()
+            .map(|(t, h)| format!("{t}: {}", h.map(|h| h.name()).unwrap_or("")))
+            .collect();
+        self.line(
+            json!({"type":"capacity_stall","waiting":why}),
+            format!(
+                "⚠ no backend can take the ready tasks ({}); pausing — `nox resume` continues",
+                why.join(", ")
+            ),
+        );
+        self.pause_now(false);
     }
 
     fn pause_now(&mut self, hard: bool) {
@@ -1542,6 +1691,7 @@ impl Engine<'_> {
                     } else {
                         self.ram_wait_since = None;
                     }
+                    self.capacity_stall();
                 }
                 _ => {}
             }
@@ -1923,6 +2073,7 @@ fn start(
         human_stop: None,
         last_sample: Instant::now(),
         ram_wait_since: None,
+        capacity_wait_since: None,
     };
     let cap = eng.state.config.max_parallel_agents;
     let names: Vec<String> = eng

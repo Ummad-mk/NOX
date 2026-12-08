@@ -34,7 +34,12 @@ fn env_u64(k: &str, d: u64) -> u64 {
 fn one_seed(seed: u64, n: usize) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let p = project(&format!("p14-{seed}"), &[]);
-    p.config(4, "[limits]\nmax_attempts_per_task = 3\n");
+    // crash bursts are what this test is for; an open circuit would idle the only backend 10 min
+    p.config_with(
+        4,
+        "circuit_failures = 0",
+        "[limits]\nmax_attempts_per_task = 3\n",
+    );
     let mut tasks = Vec::with_capacity(n);
     let mut steps = serde_json::Map::new();
     for i in 0..n {

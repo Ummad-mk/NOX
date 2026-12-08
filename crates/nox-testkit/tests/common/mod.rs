@@ -71,6 +71,12 @@ impl Proj {
 
     /// Like [`Proj::config`]; `parallel` adds lines to the `[parallel]` table.
     pub fn config_with(&self, max_parallel: u32, parallel: &str, extra: &str) {
+        // no real waiting after scripted crashes unless a test asks for it
+        let parallel = if parallel.contains("backoff_s") {
+            parallel.to_string()
+        } else {
+            format!("backoff_s = [0]\n{parallel}")
+        };
         let toml = format!(
             "[executor]\nadapter_cmd = [{:?}, \"--script\", {:?}]\ndefault_timeout_s = 30\n\n\
              [parallel]\nmax_parallel_agents = {max_parallel}\nmax_parallel_checks = {max_parallel}\nmin_free_ram_mb = 0\n{parallel}\n\n{extra}\n",

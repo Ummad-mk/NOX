@@ -138,6 +138,9 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
                     context_window_tokens: b.context_window_tokens,
                     ram_per_1k_ctx_mb: b.ram_per_1k_ctx_mb,
                     ram_base_mb: b.ram_base_mb,
+                    rpm_limit: b.rpm_limit,
+                    tpm_limit: b.tpm_limit,
+                    daily_request_cap: b.daily_request_cap,
                 },
             }
         })
@@ -196,19 +199,67 @@ pub fn kind_str(k: nox_protocol::TaskKind) -> String {
 
 /// Route a task: among enabled backends that accept its kind and are not excluded, the one with the
 /// most free slots (ties → config order). `None` when no backend accepts the task at all.
+/// Route a task: among the backends that accept its kind (and are not excluded), the one with the
+/// most free slots, preferring backends that are not held for long (open circuit, daily cap).
 pub fn select<'a>(
     backends: &'a [BackendSpec],
     state: &State,
     task: &TaskState,
     exclude: &[String],
+    now_ms: i64,
 ) -> Option<&'a BackendSpec> {
+    let eligible = eligible(backends, task, exclude);
+    let up: Vec<&BackendSpec> = eligible
+        .iter()
+        .copied()
+        .filter(|b| {
+            !nox_core::capacity::hold(state, &b.id, now_ms, 0)
+                .map(|h| h.reroute_now())
+                .unwrap_or(false)
+        })
+        .collect();
+    most_free(if up.is_empty() { &eligible } else { &up }, state, task).map(|(b, _)| b)
+}
+
+/// A better backend for a task whose backend is saturated or held: one that can take it now
+/// (free slot, no hold). `None` keeps the current routing.
+pub fn reroute<'a>(
+    backends: &'a [BackendSpec],
+    state: &State,
+    task: &TaskState,
+    exclude: &[String],
+    now_ms: i64,
+) -> Option<&'a BackendSpec> {
+    let open: Vec<&BackendSpec> = eligible(backends, task, exclude)
+        .into_iter()
+        .filter(|b| nox_core::capacity::hold(state, &b.id, now_ms, 0).is_none())
+        .collect();
+    most_free(&open, state, task)
+        .filter(|(_, free)| *free > 0)
+        .map(|(b, _)| b)
+}
+
+fn eligible<'a>(
+    backends: &'a [BackendSpec],
+    task: &TaskState,
+    exclude: &[String],
+) -> Vec<&'a BackendSpec> {
     let kind = kind_str(task.kind);
-    let eligible = backends
+    backends
         .iter()
         .filter(|b| !exclude.contains(&b.id))
-        .filter(|b| b.kinds.is_empty() || b.kinds.contains(&kind));
+        .filter(|b| b.kinds.is_empty() || b.kinds.contains(&kind))
+        .collect()
+}
+
+/// The backend with the most free slots (the first on ties) and that number.
+fn most_free<'a>(
+    candidates: &[&'a BackendSpec],
+    state: &State,
+    task: &TaskState,
+) -> Option<(&'a BackendSpec, i64)> {
     let mut best: Option<(&BackendSpec, i64)> = None;
-    for b in eligible {
+    for b in candidates.iter().copied() {
         // ready tasks already routed here but not yet granted will compete for the same slots
         let routed = state
             .tasks
@@ -225,5 +276,5 @@ pub fn select<'a>(
             best = Some((b, free));
         }
     }
-    best.map(|(b, _)| b)
+    best
 }

@@ -7,7 +7,8 @@
 //! - I2: no `TaskDispatched` while a dependency is not `done`.
 //! - I3: no task becomes active (dispatch, grant, locks) while a conflicting task is active (8.2).
 //! - I5: a grant keeps active grants ≤ cap and ≤ the endpoint's slots, and its `ram_mb` fits:
-//!   `available_ram − ram_mb ≥ min_free_ram_mb` (8.3 ledger).
+//!   `available_ram − ram_mb ≥ min_free_ram_mb` (8.3 ledger); its endpoint is not held at the
+//!   grant's timestamp (open circuit, backoff, rpm/tpm bucket, daily cap).
 //! - I4: merges are serial: each `MergeSucceeded.old_head` is the previous head (or reset target).
 //! - I8: right after `IntegrationReset`, no `done` task depends on a non-`done` task.
 //! - I9: folding the log twice gives the same states and commands.
@@ -134,6 +135,15 @@ pub fn check(initial: &State, events: &[Event]) -> Vec<Violation> {
                         "I5",
                         e.seq,
                         format!("{task} granted on {endpoint} with {on_endpoint} of {slots} slot(s) in use"),
+                    );
+                }
+                if let Some(h) = crate::capacity::ts_ms(&e.ts)
+                    .and_then(|now| crate::capacity::hold(&s, endpoint, now, 0))
+                {
+                    add(
+                        "I5",
+                        e.seq,
+                        format!("{task} granted on {endpoint} while held: {}", h.name()),
                     );
                 }
                 if !crate::ledger::ram_fits(&s, 0, ram) {

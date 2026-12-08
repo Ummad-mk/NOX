@@ -43,6 +43,7 @@ fn step_total_and_deterministic_and_invariant_on_garbage() {
             status: AdapterRunStatus::Crashed,
             summary: None,
             output_artifact: None,
+            tokens: None,
         },
         EventPayload::FailureClassified {
             class: FailureClass::Oom,

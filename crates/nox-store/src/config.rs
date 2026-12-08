@@ -92,6 +92,15 @@ pub struct Backend {
     /// RAM of the loaded weights, reserved by the first grant on the endpoint (local)
     #[serde(default)]
     pub ram_base_mb: u64,
+    /// attempts started per minute (0 = unlimited)
+    #[serde(default)]
+    pub rpm_limit: u64,
+    /// tokens per minute, as reported by the agent (0 = unlimited)
+    #[serde(default)]
+    pub tpm_limit: u64,
+    /// attempts started per UTC date (0 = unlimited)
+    #[serde(default)]
+    pub daily_request_cap: u64,
 }
 fn d_cloud() -> String {
     "cloud".into()
@@ -415,6 +424,20 @@ pub struct Parallel {
     pub reroute_after_ticks: u32, // Phase 8
     #[serde(default = "d_true")]
     pub red_validation: bool, // Phase 8/7
+    /// delay after the n-th consecutive endpoint failure (seconds; the last one repeats; +0–20 %)
+    #[serde(default = "d_backoff")]
+    pub backoff_s: Vec<u64>,
+    /// consecutive endpoint failures that open its circuit (0 = never)
+    #[serde(default = "d_5")]
+    pub circuit_failures: u32,
+    #[serde(default = "d_600")]
+    pub circuit_open_s: u64,
+}
+fn d_backoff() -> Vec<u64> {
+    vec![5, 15, 45, 120, 300]
+}
+fn d_600() -> u64 {
+    600
 }
 impl Default for Parallel {
     fn default() -> Self {
@@ -429,6 +452,9 @@ impl Default for Parallel {
             post_merge_checks: PostMergeChecks::Full,
             reroute_after_ticks: 10,
             red_validation: true,
+            backoff_s: d_backoff(),
+            circuit_failures: 5,
+            circuit_open_s: 600,
         }
     }
 }
