@@ -181,6 +181,87 @@ pub fn rebase(dir: &Path, onto: &str) -> GitOut {
     })
 }
 
+/// `git rebase --onto <onto> <upstream>`: replay only the commits after `upstream` (the task's own
+/// commits after its `base_commit`) onto `onto`. Conflict → exit 1. Caller runs `rebase_abort`.
+pub fn rebase_onto(dir: &Path, onto: &str, upstream: &str) -> GitOut {
+    run(dir, &["rebase", "--onto", onto, upstream]).unwrap_or(GitOut {
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: "spawn failed".into(),
+    })
+}
+
+/// Paths with unmerged entries (during a conflicted rebase).
+pub fn conflicted_files(dir: &Path) -> Vec<String> {
+    run(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|o| {
+            o.stdout
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `git diff --raw -M <from> <to>` parsed as `(status, src_mode, dst_mode, paths)`.
+pub fn diff_raw(dir: &Path, from: &str, to: &str) -> Result<Vec<RawChange>> {
+    let out = check(
+        run(dir, &["diff", "--raw", "-M", "--no-abbrev", from, to])
+            .map_err(|e| GitError::Spawn(e.to_string()))?,
+        "diff --raw",
+    )?;
+    Ok(out
+        .stdout
+        .lines()
+        .filter_map(|l| {
+            let (meta, paths) = l.split_once('\t')?;
+            let f: Vec<&str> = meta.trim_start_matches(':').split_whitespace().collect();
+            if f.len() < 5 {
+                return None;
+            }
+            Some(RawChange {
+                src_mode: f[0].to_string(),
+                dst_mode: f[1].to_string(),
+                status: f[4].chars().next().unwrap_or('M'),
+                paths: paths.split('\t').map(|s| s.to_string()).collect(),
+            })
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawChange {
+    pub src_mode: String,
+    pub dst_mode: String,
+    /// A, M, D, R, C, T
+    pub status: char,
+    /// one path, or `[old, new]` for renames/copies
+    pub paths: Vec<String>,
+}
+
+pub fn branch_exists(dir: &Path, branch: &str) -> bool {
+    run(
+        dir,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .map(|o| o.ok())
+    .unwrap_or(false)
+}
+
+/// Process-wide git mutex (NOX spec 8.4 step 2): anything that mutates refs or `.git/worktrees`
+/// metadata — worktree add/remove/prune, branch create/delete, rebase, merges, resets — holds it.
+/// Commits inside a single worktree do not.
+pub fn git_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub fn rebase_abort(dir: &Path) -> Result<GitOut> {
     check(
         run(dir, &["rebase", "--abort"]).map_err(|e| GitError::Spawn(e.to_string()))?,

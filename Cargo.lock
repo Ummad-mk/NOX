@@ -1135,6 +1135,7 @@ dependencies = [
 name = "nox-exec"
 version = "0.1.0"
 dependencies = [
+ "nox-core",
  "nox-protocol",
  "serde_json",
  "thiserror",
@@ -1214,7 +1215,6 @@ version = "0.1.0"
 name = "nox-verify"
 version = "0.1.0"
 dependencies = [
- "nox-core",
  "nox-protocol",
  "regex",
 ]

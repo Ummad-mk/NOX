@@ -204,8 +204,14 @@ fn regex_lite(hay: &str, pat: &str) -> bool {
 
 fn run_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, String, bool, bool) {
     use std::io::Read;
-    cmd.stdout(std::process::Stdio::piped())
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => return (None, String::new(), false, true),
@@ -258,7 +264,12 @@ fn kill(pid: u32) {
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .output();
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .output();
     }
 }
 

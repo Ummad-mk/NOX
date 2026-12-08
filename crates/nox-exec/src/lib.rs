@@ -1,6 +1,7 @@
 //! nox-exec: git/worktrees, process runner, sandbox, adapter host, model client. (NOX spec 1.6.)
 
 pub mod adapter_host;
+pub mod attempt;
 pub mod git;
 pub mod proc;
 pub mod provision;
