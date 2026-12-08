@@ -128,7 +128,7 @@ Probe: scratch repos, `git 2.55.0.windows.3`, real exit codes. (Default branch `
 - `git reset --hard <commit>` inside a `.nox/worktrees` worktree (allowed there per spec §8.7/§2.12); never outside. 
 **Matches spec §1.4 F6.** 
 
-## F7 — process-tree termination: **VERIFIED on Windows**; UNVERIFIED-BY-AGENT elsewhere
+## F7 — process-tree termination: **VERIFIED on Windows and macOS**; Linux UNVERIFIED-BY-AGENT
 Probe: spawn `cmd.exe /c …` with nested `start /b ping …` children (parent + child + grandchildren); kill; verify. 
 **Windows real output** (`taskkill.exe /PID <pid> /T /F`):
 ```
@@ -141,9 +141,8 @@ SUCCESS: The process with PID 30920 (child process of PID 27148) has been termin
 ping_total_after=0  parent_alive=False
 ```
 **Windows method (verified): `taskkill /PID <pid> /T /F`.** Rust `tokio::process` + Windows Job Objects (or `taskkill` shell-out) recommended for `nox-exec`. 
-**Not verified on this host (Linux/macOS not available); intended method recorded (UNVERIFIED-BY-AGENT):** 
-- Linux: own process group `setpgid(0,0)` + `kill(-pgid, SIGKILL)`, or `prctl(PR_SET_PDEATHSIG)`, or cgroup v2; kill process-group negative PID. 
-- macOS: `setpgid` + `kill(-pgid)`, or `kqueue`/`proc` + recursive kill; no cgroups. 
+**macOS: VERIFIED (2026-12-08, Phase 3, macOS 27.2 arm64).** Method: spawn with `CommandExt::process_group(0)` (child leads its own group), kill with `kill -KILL -- -<pgid>` then `kill -KILL <pid>`. Probe `crates/nox-exec/tests/proc.rs::timeout_kills_grandchildren`: `sh -c 'sleep 30 & echo $!; sleep 30'` with a 500 ms timeout → parent and backgrounded grandchild both gone (`kill -0 <grandchild>` fails). 
+**Linux: UNVERIFIED-BY-AGENT** (no Linux host); same code path (`process_group(0)` + negative-pgid kill) is POSIX and expected to behave identically; alternatives `prctl(PR_SET_PDEATHSIG)` or cgroup v2. 
 **Resource limits per OS (F7 asks):** Windows Job Objects (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `…ACTIVE_PROCESS`, `…KILL_ON_JOB_CLOSE`); Linux `setrlimit`(RLIMIT_AS/RLIMIT_NPROC/RLIMIT_CPU) + cgroup v2 `memory.max`/`pids.max`, network namespaces for net-deny; macOS `setrlimit` + sandbox-exec(7); **network denial best-effort per spec; where unsupported `nox doctor` WARNs + report says "network not isolated"** (spec §2.12). 
 
 ## F8 — read free system RAM from Rust: **VERIFIED on Windows**; others recorded

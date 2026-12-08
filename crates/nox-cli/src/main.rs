@@ -1,20 +1,12 @@
-//! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines. Phase 1 skeleton.
+//! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines.
 
 use clap::{Parser, Subcommand};
+use nox_runtime::exit::*;
+use nox_runtime::planning::{self, Report};
 use nox_runtime::{Config, Store};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::Command as SysCommand;
-
-// NOX exit codes (spec 2.9)
-pub const EX_OK: i32 = 0;
-pub const EX_UNEXPECTED: i32 = 1;
-pub const EX_USAGE: i32 = 2;
-pub const EX_VALIDATION: i32 = 3;
-pub const EX_UNRESOLVED: i32 = 4;
-pub const EX_WAITING: i32 = 5;
-pub const EX_TOOL_MISSING: i32 = 6;
-pub const EX_RESOURCE_GUARD: i32 = 7;
-pub const EX_INTERRUPTED: i32 = 130;
 
 #[derive(Parser)]
 #[command(name = "nox", version, about = "NOX — Neural Orchestration eXpert")]
@@ -50,6 +42,32 @@ enum Cmd {
         #[arg(long)]
         run: Option<i64>,
     },
+    /// Start a run: `nox plan "<goal>"` writes the design prompt file (exit 5).
+    /// `--reply <file>` feeds back the planner's reply; `--dry-run` previews the accepted plan.
+    Plan {
+        /// what the run should build
+        goal: Option<String>,
+        /// planner reply file for the open request
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["goal", "dry_run"])]
+        reply: Option<PathBuf>,
+        /// print the accepted plan as a table + parallelism preview
+        #[arg(long, conflicts_with = "goal")]
+        dry_run: bool,
+    },
+    /// Approve the design awaiting approval → integration branch, stubs/tests commit, decompose prompt.
+    Approve {
+        /// skip the confirmation question
+        #[arg(long)]
+        yes: bool,
+        /// note recorded with the approval
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Reject the design awaiting approval; the note is appended to the next design prompt.
+    Reject {
+        #[arg(long)]
+        note: String,
+    },
     /// Version info.
     Version,
 }
@@ -60,6 +78,13 @@ fn out(json: bool, obj: serde_json::Value, human: &str) {
     } else {
         println!("{human}");
     }
+}
+
+fn print_report(json: bool, r: &Report) -> i32 {
+    for l in &r.lines {
+        out(json, l.json.clone(), &l.human);
+    }
+    r.code
 }
 
 fn main() {
@@ -83,7 +108,53 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Init { git_init } => cmd_init(&project, json, git_init),
         Cmd::Doctor => cmd_doctor(&project, json),
         Cmd::Status { run } => cmd_status(&project, json, run),
+        Cmd::Plan {
+            goal,
+            reply,
+            dry_run,
+        } => match (goal, reply, dry_run) {
+            (_, Some(file), _) => print_report(json, &planning::plan_reply(&project, &file)),
+            (_, None, true) => print_report(json, &planning::dry_run(&project)),
+            (Some(goal), None, false) => print_report(json, &planning::plan_start(&project, &goal)),
+            (None, None, false) => {
+                out(
+                    json,
+                    serde_json::json!({"type":"error","code":"USAGE","message":"give a goal, --reply <file>, or --dry-run"}),
+                    "usage: nox plan \"<goal>\" | nox plan --reply <file> | nox plan --dry-run",
+                );
+                EX_USAGE
+            }
+        },
+        Cmd::Approve { yes, note } => cmd_approve(&project, json, yes, note.as_deref()),
+        Cmd::Reject { note } => print_report(json, &planning::reject(&project, &note)),
     }
+}
+
+fn cmd_approve(project: &std::path::Path, json: bool, yes: bool, note: Option<&str>) -> i32 {
+    if json && !yes {
+        out(
+            json,
+            serde_json::json!({"type":"error","code":"USAGE","message":"--json needs --yes (no interactive confirmation)"}),
+            "",
+        );
+        return EX_USAGE;
+    }
+    let screen = planning::approval_screen(project);
+    let code = print_report(json, &screen);
+    if code != EX_OK {
+        return code;
+    }
+    if !yes {
+        print!("\nApprove this design? [y/N] ");
+        std::io::stdout().flush().ok();
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer).ok();
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("not approved; nothing changed (use `nox reject --note \"…\"` to ask for a new design)");
+            return EX_WAITING;
+        }
+    }
+    print_report(json, &planning::approve(project, note))
 }
 
 const NOX_TOML_TEMPLATE: &str = include_str!("nox.toml.template");
@@ -310,11 +381,18 @@ fn cmd_status(project: &std::path::Path, json: bool, run: Option<i64>) -> i32 {
         Ok(store) => {
             let _ = run;
             let events = store.event_count().unwrap_or(0);
-            out(
-                json,
-                serde_json::json!({"type":"status","state":"ok","events":events,"db":db.display().to_string()}),
-                &format!("no active run; events={events}"),
-            );
+            match planning::run_status(project) {
+                Some((run_id, status, goal)) => out(
+                    json,
+                    serde_json::json!({"type":"status","state":"run","run_id":run_id,"status":status,"goal":goal,"events":events}),
+                    &format!("run R{run_id}: {status} — {goal}"),
+                ),
+                None => out(
+                    json,
+                    serde_json::json!({"type":"status","state":"no_run","events":events,"db":db.display().to_string()}),
+                    &format!("no run; events={events}"),
+                ),
+            }
             EX_OK
         }
         Err(e) => {

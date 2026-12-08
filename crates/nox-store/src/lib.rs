@@ -14,7 +14,7 @@ pub use config::{Config, ConfigError};
 pub use error::{Result, StoreError};
 pub use events::{EventQuery, Store};
 pub use migrate::{migration_files, SCHEMA_VERSION};
-pub use projections::rebuild_projections;
+pub use projections::{rebuild_projections, RunRow, TaskRow};
 pub use snapshots::{latest_snapshot, save_snapshot, Snapshot, SnapshotExt};
 pub use timeutil::now_rfc3339_ms;
 

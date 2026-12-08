@@ -1,0 +1,14 @@
+Plan for run R1: plan v1, design v1, 3 task(s), 2 group(s)
+Integration branch: nox/R1/integration
+
+id | title                           | kind      | deps  | writes        | checks      | difficulty
+---|---------------------------------|-----------|-------|---------------|-------------|-----------
+T1 | Implement subtract and multiply | implement | -     | mini/ops.py   | T1-c1,T1-c2 | 1
+T2 | Implement mean                  | implement | -     | mini/stats.py | T2-c1       | 2
+T3 | Document the helpers            | docs      | T1,T2 | docs/USAGE.md | T3-c1       | 1
+
+Groups:
+  G1 helpers: T1, T2 (1 integration check(s))
+  G2 docs: T3 (0 integration check(s))
+
+Tasks that could run together at start: T1, T2

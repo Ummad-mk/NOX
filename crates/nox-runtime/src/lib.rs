@@ -1,9 +1,24 @@
-//! nox-runtime: wires everything. Phase 1 minimal: re-export store/protocol + config;
-//! full command executor loop + event pump + resource sampler land in Phase 4/8. (NOX spec 1.6.)
+//! nox-runtime: wires everything (NOX spec 1.6). Phase 3: the planning flow (`planning`).
+//! The command executor loop for task execution, event pump and resource sampler land in Phase 4/8.
+
+pub mod planning;
 
 pub use nox_core;
 pub use nox_protocol;
 pub use nox_store::{self, atomic_write, ArtifactStore, Config, ConfigError, Store, StoreError};
+
+/// NOX exit codes (spec 2.9).
+pub mod exit {
+    pub const EX_OK: i32 = 0;
+    pub const EX_UNEXPECTED: i32 = 1;
+    pub const EX_USAGE: i32 = 2;
+    pub const EX_VALIDATION: i32 = 3;
+    pub const EX_UNRESOLVED: i32 = 4;
+    pub const EX_WAITING: i32 = 5;
+    pub const EX_TOOL_MISSING: i32 = 6;
+    pub const EX_RESOURCE_GUARD: i32 = 7;
+    pub const EX_INTERRUPTED: i32 = 130;
+}
 
 /// Free system RAM in MiB (F8; sysinfo).
 pub fn free_ram_mb() -> u64 {

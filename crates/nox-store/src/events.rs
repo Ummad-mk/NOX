@@ -170,6 +170,16 @@ impl Store {
         Ok(v.unwrap_or(0) as u64)
     }
 
+    /// Highest `run_id` in the log (0 = project-level events only / empty log).
+    pub fn max_run_id(&self) -> Result<i64> {
+        let v: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(run_id) FROM events", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(v.unwrap_or(0))
+    }
+
     pub fn event_count(&self) -> Result<u64> {
         let n: i64 = self
             .conn

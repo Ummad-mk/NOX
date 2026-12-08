@@ -95,6 +95,14 @@
                 "null"
               ]
             },
+            "prompt_version": {
+              "default": null,
+              "description": "prompt template version, e.g. `planner_design_v1`",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "request_id": {
               "type": "string"
             }
@@ -244,6 +252,14 @@
               "$ref": "#/$defs/PlannerKind"
             },
             "prompt_artifact": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prompt_version": {
+              "default": null,
+              "description": "prompt template version, e.g. `planner_decompose_v1`",
               "type": [
                 "string",
                 "null"

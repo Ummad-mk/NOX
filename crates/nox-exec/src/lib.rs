@@ -3,6 +3,10 @@
 pub mod git;
 pub mod proc;
 pub mod provision;
-pub use provision::{provision_integration, ProvisionError, Provisioned};
+pub use provision::{
+    commit_scaffold, integration_branch_name, integration_worktree_path, provision_branch,
+    provision_integration, scaffold_conflicts, IntegrationBranch, ProvisionError, Provisioned,
+    ScaffoldCommit,
+};
 
 pub use nox_protocol;

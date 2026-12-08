@@ -1,4 +1,4 @@
-﻿#!/bin/sh
+#!/bin/sh
 # Dependency-rule enforcement (NOX spec Section 1.6 + Phase 0).
 # Usage: check_deps.sh [repo_root]   (default: repo root = parent of scripts/)
 set -eu

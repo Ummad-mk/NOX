@@ -32,35 +32,36 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
 
         // ---- run ----
         EventPayload::RunCreated { .. } => {
-            s.run.status = RunStatus::Designing;
+            if s.run.status == RunStatus::Created {
+                s.run.status = RunStatus::Designing;
+                out.push(call_planner(&s, PlannerKind::Design));
+            } else {
+                invariant(&mut s, "run", kind, "", &mut out);
+            }
         }
         EventPayload::DesignRequested { .. } => match s.run.status {
-            RunStatus::Created | RunStatus::Designing | RunStatus::AwaitingDesignApproval => {
-                s.run.status = RunStatus::Designing
+            RunStatus::Created | RunStatus::Designing => {
+                s.run.status = RunStatus::Designing;
+                s.run.design_requests += 1;
             }
             _ => invariant(&mut s, "run", kind, "", &mut out),
         },
-        EventPayload::DesignReceived { lint_errors, .. } => {
+        EventPayload::DesignReceived {
+            lint_errors,
+            parsed_artifact,
+            ..
+        } => {
             if s.run.status != RunStatus::Designing {
                 invariant(&mut s, "run", kind, "", &mut out);
             } else if lint_errors.is_empty() {
-                s.run.status = if s.config_approve_design() {
-                    RunStatus::AwaitingDesignApproval
-                } else {
-                    RunStatus::Provisioning
-                };
-            } else {
-                // repair round, max 3 then needs_human pause
-                if s.run.replans_used >= 3 {
-                    s.run.status = RunStatus::Paused;
-                    s.paused = true;
-                    out.push(Command::Notify {
-                        level: "warn".into(),
-                        message: "design invalid x4 -> needs_human".into(),
-                    });
-                }
-                s.run.status = RunStatus::Designing; // repair
+                // `planner.approve_design = false` is honoured by the runtime emitting `DesignApproved` itself.
+                s.run.status = RunStatus::AwaitingDesignApproval;
+                out.push(Command::ShowForApproval {
+                    design_artifact: parsed_artifact.clone(),
+                });
             }
+            // invalid → stays `designing`; the runtime counts repair rounds against
+            // `planner.max_repair_rounds` and emits `RunPaused` when they are exhausted
         }
         EventPayload::DesignApproved { design_version, .. } => {
             if s.run.status == RunStatus::AwaitingDesignApproval {
@@ -77,6 +78,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
         EventPayload::DesignRejected { .. } => {
             if s.run.status == RunStatus::AwaitingDesignApproval {
                 s.run.status = RunStatus::Designing;
+                out.push(call_planner(&s, PlannerKind::Design));
             } else {
                 invariant(&mut s, "run", kind, "", &mut out);
             }
@@ -94,10 +96,12 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             s.integration_head = commit.clone();
             if s.run.status == RunStatus::Provisioning {
                 s.run.status = RunStatus::Decomposing;
+                out.push(call_planner(&s, PlannerKind::Decompose));
             }
         }
         EventPayload::PlanRequested { .. } => {
             s.run.status = RunStatus::Decomposing;
+            s.run.plan_requests += 1;
         }
         EventPayload::PlanReceived { lint_errors, .. } => {
             if lint_errors.is_empty() {} /* PlanAccepted follows */
@@ -574,6 +578,24 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
     (s, out)
 }
 
+/// Request ids are deterministic per run: `R<run>-design-<n>` / `R<run>-decompose-<n>`.
+pub fn next_request_id(s: &State, kind: PlannerKind) -> String {
+    let (name, n) = match kind {
+        PlannerKind::Design => ("design", s.run.design_requests),
+        PlannerKind::Decompose => ("decompose", s.run.plan_requests),
+        _ => ("other", 0),
+    };
+    format!("R{}-{name}-{}", s.run.run_id, n + 1)
+}
+
+fn call_planner(s: &State, kind: PlannerKind) -> Command {
+    Command::CallPlanner {
+        request_id: next_request_id(s, kind),
+        kind,
+        prompt_artifact: None,
+    }
+}
+
 fn task_mut<'a>(s: &'a mut State, event: &Event) -> Option<&'a mut TaskState> {
     s.tasks.get_mut(event.task_id.as_ref()?)
 }
@@ -606,14 +628,5 @@ fn run_str(r: RunStatus) -> &'static str {
         RunStatus::Finished => "finished",
         RunStatus::Failed => "failed",
         RunStatus::Aborted => "aborted",
-    }
-}
-
-trait CfgExt {
-    fn config_approve_design(&self) -> bool;
-}
-impl CfgExt for State {
-    fn config_approve_design(&self) -> bool {
-        true
     }
 }

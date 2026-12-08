@@ -122,14 +122,27 @@ pub fn branch_delete(dir: &Path, branch: &str, force: bool) -> Result<GitOut> {
     check(out, "branch delete")
 }
 
+/// `git add -A && git commit -m <message>`. `author` = `"Name <email>"`; when given it is used as both
+/// author and committer, so commits do not depend on the machine's git identity. No changes → `NonZero`.
 pub fn commit_all(dir: &Path, message: &str, author: Option<&str>) -> Result<String> {
-    run(dir, &["add", "-A"]).map_err(|e| GitError::Spawn(e.to_string()))?;
-    let mut args = vec!["commit", "-m", message];
-    let author_flag = author.map(|a| format!("--author={a}"));
-    if let Some(a) = &author_flag {
-        args.push(a);
+    check(
+        run(dir, &["add", "-A"]).map_err(|e| GitError::Spawn(e.to_string()))?,
+        "add -A",
+    )?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(["commit", "-q", "-m", message]);
+    if let Some((name, email)) = author.and_then(split_ident) {
+        cmd.env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email);
     }
-    let out = run(dir, &args).map_err(|e| GitError::Spawn(e.to_string()))?;
+    let o = cmd.output().map_err(|e| GitError::Spawn(e.to_string()))?;
+    let out = GitOut {
+        exit_code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    };
     if !out.ok() {
         return Err(GitError::NonZero {
             cmd: "commit".into(),
@@ -263,5 +276,8 @@ pub fn git_dir(dir: &Path) -> PathBuf {
     dir.join(".git")
 }
 
-#[cfg(test)]
-mod tests {}
+fn split_ident(ident: &str) -> Option<(&str, &str)> {
+    let (name, rest) = ident.split_once('<')?;
+    let email = rest.strip_suffix('>')?;
+    Some((name.trim(), email.trim()))
+}

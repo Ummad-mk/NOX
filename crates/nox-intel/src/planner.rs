@@ -1,56 +1,43 @@
-//! `nox-intel::planner`: `Planner` trait + `ManualPaste` provider + reply extractor + repair generator.
-//! (NOX spec Phase 3 + 2.3.4 + Appendix A.) **Appendix A prompt CONTENT not provided** — see prompts/ + OPEN_QUESTIONS.
+//! `nox-intel::planner`: `Planner` trait + `ManualPaste` provider, prompt rendering, reply extractor,
+//! schema validation, design/plan reply parsing and repair prompts. (NOX spec Phase 3 + 2.3.4.)
+//! Prompt templates are embedded with `include_str!`; they are NOT the verbatim spec Appendix A (see OPEN_QUESTIONS).
 
-use nox_protocol::PlannerKind;
+use nox_core::design::{self, LintError, Severity};
+use nox_core::plan::{self, LintConfig};
+use nox_protocol::{Design, Plan, PlannerKind};
 use serde::{Deserialize, Serialize};
 
-/// A pending planner request. `prompt` written to `.nox/prompts/<request_id>.md`.
+pub const DESIGN_TEMPLATE: &str = include_str!("../../../prompts/planner_design_v1.md");
+pub const DECOMPOSE_TEMPLATE: &str = include_str!("../../../prompts/planner_decompose_v1.md");
+pub const DESIGN_TEMPLATE_VERSION: &str = "planner_design_v1";
+pub const DECOMPOSE_TEMPLATE_VERSION: &str = "planner_decompose_v1";
+
+/// A pending planner request. `prompt` is written to `.nox/prompts/<request_id>.md`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingRequest {
     pub request_id: String,
     pub kind: PlannerKind,
     pub prompt: String,
-    /// embedded JSON Schema text for the reply
-    pub schema: String,
     pub prompt_template_version: String,
 }
 
-/// `Planner` trait (NOX spec Phase 3).
+/// Planner provider (NOX spec Phase 3). `ManualPaste` now; API/local providers in Phase 6.
 pub trait Planner {
-    fn request(&mut self, kind: PlannerKind, prompt: &str) -> PendingRequest;
+    fn request(&mut self, request_id: &str, kind: PlannerKind, prompt: &str) -> PendingRequest;
 }
 
-/// `ManualPaste` provider: no model API. Writes prompt file; caller pastes reply; `nox plan --reply`.
-/// Offline; nothing bound to any model/tool. (NOX spec Phase 3 + offline.)
-pub struct ManualPaste {
-    pub request_id_counter: u64,
-    pub schema: String,
-}
-
-impl ManualPaste {
-    pub fn new(schema: String) -> Self {
-        Self {
-            request_id_counter: 0,
-            schema,
-        }
-    }
-}
+/// No model API: the prompt is written to a file, the user pastes it into any AI chat and
+/// feeds the reply back with `nox plan --reply <file>`.
+#[derive(Default)]
+pub struct ManualPaste;
 
 impl Planner for ManualPaste {
-    fn request(&mut self, kind: PlannerKind, prompt: &str) -> PendingRequest {
-        self.request_id_counter += 1;
-        let request_id = format!("req-{:06}", self.request_id_counter);
-        let kind_str = format!("{kind:?}").to_lowercase();
-        let body = format!(
-            "{prompt}\n\n---\nReturn ONLY one JSON object in a ```json code block.\nJSON Schema:\n{schema}",
-            schema = self.schema
-        );
+    fn request(&mut self, request_id: &str, kind: PlannerKind, prompt: &str) -> PendingRequest {
         PendingRequest {
-            request_id,
+            request_id: request_id.to_string(),
             kind,
-            prompt: body,
-            schema: self.schema.clone(),
-            prompt_template_version: format!("planner_{kind_str}_v1"),
+            prompt: prompt.to_string(),
+            prompt_template_version: template_version(kind).to_string(),
         }
     }
 }
@@ -59,55 +46,218 @@ impl Planner for ManualPaste {
 pub const MANUAL_PASTE_INSTRUCTION: &str =
     "Paste this file's content into your AI chat, then run: `nox plan --reply <file>`";
 
-/// **Reply extraction (exact algorithm, NOX spec Phase 3 req2):**
-/// (a) read reply; (b) find all fenced code blocks; (c) pick FIRST block whose info string is `json` or empty
-/// and whose content parses as a JSON object; (d) if none, try parsing whole text as JSON; (e) if still none
-/// -> `NO_JSON_FOUND` with repair prompt "Return ONLY the JSON object in one ```json code block."
-/// (f) raw reply stored as artifact regardless. Pure.
-pub fn extract_json(reply: &str) -> Result<serde_json::Value, NoJsonFound> {
-    // (b) find all fenced code blocks ```info ... ```
-    let blocks = find_fenced_blocks(reply);
-    // (c) first json-or-empty block parsing as a JSON object
-    for (info, content) in &blocks {
-        let info_l = info.trim().to_ascii_lowercase();
-        if info_l.is_empty() || info_l == "json" {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(content.trim()) {
-                if v.is_object() {
-                    return Ok(v);
-                }
-            }
-        }
+pub fn template_version(kind: PlannerKind) -> &'static str {
+    match kind {
+        PlannerKind::Design => DESIGN_TEMPLATE_VERSION,
+        PlannerKind::Decompose => DECOMPOSE_TEMPLATE_VERSION,
+        PlannerKind::Replan => "planner_replan_v1",
+        PlannerKind::Split => "planner_split_v1",
+        PlannerKind::Critique => "planner_critique_v1",
+        PlannerKind::Diagnose => "planner_diagnose_v1",
+        PlannerKind::TestsRepair => "planner_tests_repair_v1",
     }
-    // hmm: spec says first block whose info is json/empty AND parses as object; "two blocks first invalid JSON second valid -> picks first *parsable object*".
-    // re-scan ALL json/empty blocks picking first parsable object (covers first-invalid-then-valid).
-    for (info, content) in &blocks {
-        let info_l = info.trim().to_ascii_lowercase();
-        if (info_l.is_empty() || info_l == "json") && content.trim_start().starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(content.trim()) {
-                if v.is_object() {
-                    return Ok(v);
-                }
-            }
-        }
-    }
-    // (d) whole text as JSON
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(reply.trim()) {
-        if v.is_object() {
-            return Ok(v);
-        }
-    }
-    Err(NoJsonFound)
 }
 
-/// Find all fenced code blocks. Supports nested fences via longer outer fence. Returns (info, content).
+// ---------------------------------------------------------------- project state
+
+const MAX_TREE_DEPTH: usize = 3;
+const MAX_TREE_ENTRIES: usize = 200;
+const MAX_README_CHARS: usize = 2000;
+
+/// `<project_state>` block contents (NOX spec Phase 3 req1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectState {
+    pub goal: String,
+    /// depth ≤ 3, ≤ 200 entries; deeper paths collapse to their depth-3 directory (`dir/`)
+    pub tree: Vec<String>,
+    pub tree_truncated: bool,
+    pub languages: Vec<String>,
+    pub manifests: Vec<String>,
+    pub readme: Option<String>,
+}
+
+impl ProjectState {
+    /// Build from the project's tracked file list (e.g. `git ls-files`) and README text, if any.
+    pub fn from_files(goal: &str, files: &[String], readme: Option<&str>) -> ProjectState {
+        let mut tree = std::collections::BTreeSet::new();
+        let mut languages = std::collections::BTreeSet::new();
+        let mut manifests = std::collections::BTreeSet::new();
+        for f in files {
+            let f = f.replace('\\', "/");
+            let parts: Vec<&str> = f.split('/').filter(|p| !p.is_empty()).collect();
+            if parts.is_empty() || parts[0] == ".nox" {
+                continue;
+            }
+            let entry = if parts.len() > MAX_TREE_DEPTH {
+                format!("{}/", parts[..MAX_TREE_DEPTH].join("/"))
+            } else {
+                parts.join("/")
+            };
+            tree.insert(entry);
+            let base = *parts.last().unwrap();
+            if let Some(lang) = language_of(base) {
+                languages.insert(lang.to_string());
+            }
+            if plan::LOCKFILE_MANIFESTS.contains(&base) {
+                manifests.insert(f.clone());
+            }
+        }
+        let tree_truncated = tree.len() > MAX_TREE_ENTRIES;
+        ProjectState {
+            goal: goal.to_string(),
+            tree: tree.into_iter().take(MAX_TREE_ENTRIES).collect(),
+            tree_truncated,
+            languages: languages.into_iter().collect(),
+            manifests: manifests.into_iter().collect(),
+            readme: readme.map(|r| r.chars().take(MAX_README_CHARS).collect()),
+        }
+    }
+
+    pub fn render(&self) -> String {
+        let mut s = String::from("<project_state>\n");
+        s.push_str(&format!("goal: {}\n", self.goal));
+        s.push_str(&format!("languages: {}\n", list_or_none(&self.languages)));
+        s.push_str(&format!("manifests: {}\n", list_or_none(&self.manifests)));
+        s.push_str("files:\n");
+        for t in &self.tree {
+            s.push_str(&format!("  {t}\n"));
+        }
+        if self.tree_truncated {
+            s.push_str(&format!("  … (truncated at {MAX_TREE_ENTRIES} entries)\n"));
+        }
+        match &self.readme {
+            Some(r) => s.push_str(&format!("readme:\n<data>\n{r}\n</data>\n")),
+            None => s.push_str("readme: none\n"),
+        }
+        s.push_str("</project_state>\n");
+        s
+    }
+}
+
+fn list_or_none(v: &[String]) -> String {
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
+fn language_of(file_name: &str) -> Option<&'static str> {
+    let ext = file_name.rsplit_once('.').map(|(_, e)| e)?;
+    Some(match ext {
+        "py" => "python",
+        "rs" => "rust",
+        "ts" | "tsx" => "typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "java" => "java",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "go" => "go",
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------- prompts
+
+fn schema_block(schema: &serde_json::Value) -> String {
+    format!(
+        "JSON Schema for the reply:\n```json\n{}\n```\n",
+        serde_json::to_string_pretty(schema).expect("schema serializes")
+    )
+}
+
+/// Design prompt = template + `<project_state>` + schema (+ rejection notes from `nox reject --note`).
+pub fn render_design_prompt(state: &ProjectState, rejection_notes: &[String]) -> String {
+    let mut s = String::from(DESIGN_TEMPLATE);
+    s.push('\n');
+    s.push_str(&state.render());
+    if !rejection_notes.is_empty() {
+        s.push_str("\nThe user rejected the previous design. Address these notes:\n<data>\n");
+        for n in rejection_notes {
+            s.push_str(&format!("- {n}\n"));
+        }
+        s.push_str("</data>\n");
+    }
+    s.push('\n');
+    s.push_str(&schema_block(&nox_protocol::design_schema()));
+    s
+}
+
+/// Limits passed to the decompose request.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DecomposeLimits {
+    pub max_tasks: u32,
+    pub max_dependency_depth: u32,
+    pub allowed_programs_count: usize,
+}
+
+/// Decompose prompt = template + approved design (full JSON) + limits + allowed programs + schema.
+pub fn render_decompose_prompt(
+    design: &Design,
+    limits: &DecomposeLimits,
+    allowed_programs: &[String],
+) -> String {
+    let mut s = String::from(DECOMPOSE_TEMPLATE);
+    s.push_str("\n<design>\n```json\n");
+    s.push_str(&serde_json::to_string_pretty(design).expect("design serializes"));
+    s.push_str("\n```\n</design>\n\n<limits>\n");
+    s.push_str(&format!(
+        "max_tasks: {}\nmax_dependency_depth: {}\nallowed_programs: {}\n",
+        limits.max_tasks,
+        limits.max_dependency_depth,
+        allowed_programs.join(", ")
+    ));
+    s.push_str("</limits>\n\n");
+    s.push_str(&schema_block(&nox_protocol::plan_schema()));
+    s
+}
+
+// ---------------------------------------------------------------- extraction
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoJsonFound;
+pub const NO_JSON_FOUND: &str = "NO_JSON_FOUND";
+pub const REPAIR_NO_JSON: &str = "Return ONLY the JSON object in one ```json code block.";
+
+/// **Reply extraction (exact algorithm, NOX spec Phase 3 req2):**
+/// (a) read reply; (b) find all fenced code blocks; (c) pick the FIRST block whose info string is `json`
+/// or empty and whose content parses as a JSON object; (d) if none, try parsing the whole text as JSON;
+/// (e) if still none → `NO_JSON_FOUND` (repair prompt [`REPAIR_NO_JSON`]). (f) storing the raw reply is
+/// the caller's job. Blocks nested inside other fences are searched after all top-level blocks.
+pub fn extract_json(reply: &str) -> Result<serde_json::Value, NoJsonFound> {
+    let reply = reply.replace("\r\n", "\n");
+    let mut pending = vec![reply.clone()];
+    while !pending.is_empty() {
+        let mut nested = Vec::new();
+        for text in &pending {
+            for (info, content) in find_fenced_blocks(text) {
+                let info_l = info.trim().to_ascii_lowercase();
+                if info_l.is_empty() || info_l == "json" {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(content.trim()) {
+                        if v.is_object() {
+                            return Ok(v);
+                        }
+                    }
+                }
+                nested.push(content);
+            }
+        }
+        pending = nested;
+    }
+    match serde_json::from_str::<serde_json::Value>(reply.trim()) {
+        Ok(v) if v.is_object() => Ok(v),
+        _ => Err(NoJsonFound),
+    }
+}
+
+/// Find all top-level fenced code blocks. A fence of N backticks closes only on ≥ N backticks,
+/// so a longer outer fence can contain inner fences. Returns `(info, content)`.
 pub fn find_fenced_blocks(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0;
     while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim_start();
-        // fence open: ``` or ```` etc
+        let trimmed = lines[i].trim_start();
         if let Some(fence_len) = fence_len(trimmed) {
             let info = trimmed[fence_len..].trim().to_string();
             let mut content = String::new();
@@ -115,9 +265,7 @@ pub fn find_fenced_blocks(text: &str) -> Vec<(String, String)> {
             let mut closed = false;
             while j < lines.len() {
                 let l = lines[j];
-                let lt = l.trim();
-                // close: fence of >= fence_len backticks, nothing else
-                if is_fence_close(lt, fence_len) {
+                if is_fence_close(l.trim(), fence_len) {
                     closed = true;
                     break;
                 }
@@ -125,7 +273,6 @@ pub fn find_fenced_blocks(text: &str) -> Vec<(String, String)> {
                 content.push('\n');
                 j += 1;
             }
-            // strip trailing newline
             if content.ends_with('\n') {
                 content.pop();
             }
@@ -152,76 +299,289 @@ fn is_fence_close(trimmed: &str, fence_len: usize) -> bool {
     n >= fence_len && trimmed.chars().all(|c| c == '`')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoJsonFound;
-pub const NO_JSON_FOUND: &str = "NO_JSON_FOUND";
-pub const REPAIR_NO_JSON: &str = "Return ONLY the JSON object in one ```json code block.";
+// ---------------------------------------------------------------- validation
 
-/// Repair prompt file `.nox/prompts/<request_id>-repair<n>.md`:
-/// previous JSON + error list (code,path,message) + "Return the full corrected JSON in one ```json block".
-pub fn repair_prompt(request_id: &str, previous_json: &str, errors: &[LintMsg], n: u32) -> String {
-    let mut s = format!("# repair {request_id} round {n}\n\nPrevious JSON:\n```json\n{previous_json}\n```\n\nErrors:\n");
-    for e in errors {
-        s.push_str(&format!(
-            "- code={} path={} message={}\n",
-            e.code, e.path, e.message
-        ));
-    }
-    s.push_str("\nReturn the full corrected JSON in one ```json block.\n");
-    s
-}
-
-#[derive(Clone, Debug)]
+/// One validation error (`code`, JSON `path`, `message`) — the shape used in repair prompts and events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LintMsg {
     pub code: String,
     pub path: String,
     pub message: String,
 }
 
-/// `.nox/prompts/<request_id>.md` prompt path. (Phase 3; `.nox/prompts`.)
+impl LintMsg {
+    pub fn new(code: &str, path: &str, message: impl Into<String>) -> LintMsg {
+        LintMsg {
+            code: code.into(),
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+
+    fn from_lint(e: &LintError) -> LintMsg {
+        LintMsg::new(&e.code, &e.task_ids.join(","), e.message.clone())
+    }
+}
+
+/// JSON Schema validation; one `SCHEMA` error per violation, with the instance path.
+pub fn validate_schema(schema: &serde_json::Value, instance: &serde_json::Value) -> Vec<LintMsg> {
+    let validator = match jsonschema::validator_for(schema) {
+        Ok(v) => v,
+        Err(e) => return vec![LintMsg::new("SCHEMA", "", format!("invalid schema: {e}"))],
+    };
+    validator
+        .iter_errors(instance)
+        .map(|e| LintMsg::new("SCHEMA", &e.instance_path().to_string(), e.to_string()))
+        .collect()
+}
+
+/// Outcome of parsing a planner reply.
+#[derive(Clone, Debug)]
+pub enum Parsed<T> {
+    Valid {
+        value: T,
+        json: serde_json::Value,
+        warnings: Vec<LintMsg>,
+    },
+    Invalid {
+        /// the extracted JSON, when there was one (shown back in the repair prompt)
+        json: Option<serde_json::Value>,
+        errors: Vec<LintMsg>,
+    },
+}
+
+fn extract_and_type<T: serde::de::DeserializeOwned>(
+    reply: &str,
+    schema: &serde_json::Value,
+) -> Result<(T, serde_json::Value), (Option<serde_json::Value>, Vec<LintMsg>)> {
+    let json = extract_json(reply)
+        .map_err(|_| (None, vec![LintMsg::new(NO_JSON_FOUND, "", REPAIR_NO_JSON)]))?;
+    let errors = validate_schema(schema, &json);
+    if !errors.is_empty() {
+        return Err((Some(json), errors));
+    }
+    match serde_json::from_value::<T>(json.clone()) {
+        Ok(v) => Ok((v, json)),
+        Err(e) => Err((Some(json), vec![LintMsg::new("SCHEMA", "", e.to_string())])),
+    }
+}
+
+fn split_severity(errs: &[LintError]) -> (Vec<LintMsg>, Vec<LintMsg>) {
+    let errors = errs
+        .iter()
+        .filter(|e| e.severity == Severity::Error)
+        .map(LintMsg::from_lint)
+        .collect();
+    let warnings = errs
+        .iter()
+        .filter(|e| e.severity == Severity::Warning)
+        .map(LintMsg::from_lint)
+        .collect();
+    (errors, warnings)
+}
+
+/// Extract → schema → typed `Design` → `design::validate` (D1–D11).
+pub fn parse_design_reply(reply: &str, allowed_programs: &[String]) -> Parsed<Design> {
+    match extract_and_type::<Design>(reply, &nox_protocol::design_schema()) {
+        Err((json, errors)) => Parsed::Invalid { json, errors },
+        Ok((d, json)) => {
+            let (errors, warnings) = split_severity(&design::validate(&d, allowed_programs));
+            if errors.is_empty() {
+                Parsed::Valid {
+                    value: d,
+                    json,
+                    warnings,
+                }
+            } else {
+                Parsed::Invalid {
+                    json: Some(json),
+                    errors,
+                }
+            }
+        }
+    }
+}
+
+/// Extract → schema → typed `Plan` → P11 auto-fix → `plan::lint` (P1–P11). Warnings do not reject.
+pub fn parse_plan_reply(
+    reply: &str,
+    design: &Design,
+    cfg: &LintConfig,
+    allowed_programs: &[String],
+) -> Parsed<Plan> {
+    match extract_and_type::<Plan>(reply, &nox_protocol::plan_schema()) {
+        Err((json, errors)) => Parsed::Invalid { json, errors },
+        Ok((p, _)) => {
+            let (p, fixes) = plan::auto_fix_p11(&p);
+            let mut lint = plan::lint(&p, design, cfg, allowed_programs);
+            lint.extend(fixes);
+            let (errors, warnings) = split_severity(&lint);
+            let json = serde_json::to_value(&p).expect("plan serializes");
+            if errors.is_empty() {
+                Parsed::Valid {
+                    value: p,
+                    json,
+                    warnings,
+                }
+            } else {
+                Parsed::Invalid {
+                    json: Some(json),
+                    errors,
+                }
+            }
+        }
+    }
+}
+
+/// Repair prompt (`.nox/prompts/<request_id>-repair<n>.md`): previous JSON, the error list
+/// (code, path, message) and "Return the full corrected JSON in one ```json block".
+pub fn repair_prompt(
+    request_id: &str,
+    previous_json: Option<&serde_json::Value>,
+    errors: &[LintMsg],
+    n: u32,
+) -> String {
+    let mut s = format!("# NOX repair request {request_id}, round {n}\n\n");
+    s.push_str("Your previous reply was rejected.\n\n");
+    match previous_json {
+        Some(j) => {
+            s.push_str("Previous JSON:\n```json\n");
+            s.push_str(&serde_json::to_string_pretty(j).expect("json serializes"));
+            s.push_str("\n```\n\n");
+        }
+        None => s.push_str("Previous reply contained no JSON object.\n\n"),
+    }
+    s.push_str("Errors:\n");
+    for e in errors {
+        s.push_str(&format!(
+            "- code={} path={} message={}\n",
+            e.code,
+            if e.path.is_empty() { "-" } else { &e.path },
+            e.message
+        ));
+    }
+    s.push_str("\nReturn the full corrected JSON in one ```json block.\n");
+    s
+}
+
+/// `.nox/prompts/<request_id>.md`.
 pub fn prompt_path(project_root: &std::path::Path, request_id: &str) -> std::path::PathBuf {
     project_root
         .join(".nox")
         .join("prompts")
         .join(format!("{request_id}.md"))
 }
-pub fn reply_path(project_root: &std::path::Path, request_id: &str) -> std::path::PathBuf {
+
+/// `.nox/prompts/<request_id>-repair<n>.md`.
+pub fn repair_path(project_root: &std::path::Path, request_id: &str, n: u32) -> std::path::PathBuf {
     project_root
         .join(".nox")
-        .join("replies")
-        .join(format!("{request_id}.md"))
+        .join("prompts")
+        .join(format!("{request_id}-repair{n}.md"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn extract_first_json_object_block() {
-        // JSON in a block
-        assert!(extract_json("here:\n```json\n{\"a\":1}\n```").unwrap()["a"] == 1);
-        // JSON without fence
-        assert!(extract_json("{\"a\":2}").unwrap()["a"] == 2);
-        // prose + block
-        assert!(extract_json("blah\n```json\n{\"a\":3}\n```\nmore").unwrap()["a"] == 3);
-        // two blocks first valid
-        assert!(
-            extract_json("```json\n{\"a\":4}\n```\n```json\n{\"a\":9}\n```").unwrap()["a"] == 4
-        );
-        // first invalid JSON, second valid -> picks first PARSABLE object
-        assert!(extract_json("```json\n{oops}\n```\n```json\n{\"a\":5}\n```").unwrap()["a"] == 5);
-        // block labelled JSON
-        assert!(extract_json("```JSON\n{\"a\":6}\n```").unwrap()["a"] == 6);
-        // empty info block
-        assert!(extract_json("```\n{\"a\":7}\n```").unwrap()["a"] == 7);
+    fn a(reply: &str) -> i64 {
+        extract_json(reply).unwrap()["a"].as_i64().unwrap()
     }
 
     #[test]
-    fn no_json_found() {
+    fn extraction_reply_shapes() {
+        // 1 JSON in a block
+        assert_eq!(a("here:\n```json\n{\"a\":1}\n```"), 1);
+        // 2 JSON without fence
+        assert_eq!(a("{\"a\":2}"), 2);
+        // 3 prose + block + prose
+        assert_eq!(a("blah\n```json\n{\"a\":3}\n```\nmore"), 3);
+        // 4 two blocks, first valid
+        assert_eq!(a("```json\n{\"a\":4}\n```\n```json\n{\"a\":9}\n```"), 4);
+        // 5 two blocks, first invalid JSON → first *parsable object*
+        assert_eq!(a("```json\n{oops}\n```\n```json\n{\"a\":5}\n```"), 5);
+        // 6 block labelled JSON (case-insensitive)
+        assert_eq!(a("```JSON\n{\"a\":6}\n```"), 6);
+        // 7 empty info string
+        assert_eq!(a("```\n{\"a\":7}\n```"), 7);
+        // 8 nested fences: 4-backtick outer block containing a json block
+        assert_eq!(
+            a("````markdown\nexample:\n```json\n{\"a\":8}\n```\n````"),
+            8
+        );
+        // 9 a non-json block first is skipped
+        assert_eq!(a("```python\nprint(1)\n```\n```json\n{\"a\":9}\n```"), 9);
+        // 10 CRLF line endings
+        assert_eq!(a("text\r\n```json\r\n{\"a\":10}\r\n```\r\n"), 10);
+        // 11 an array block is not an object; the later object wins
+        assert_eq!(a("```json\n[1,2]\n```\n```json\n{\"a\":11}\n```"), 11);
+        // 12 unclosed fence at end of a truncated reply still yields the object
+        assert_eq!(a("```json\n{\"a\":12}"), 12);
+        // 13 indented fence
+        assert_eq!(a("  ```json\n  {\"a\":13}\n  ```"), 13);
+    }
+
+    #[test]
+    fn extraction_failures() {
         assert!(extract_json("no json here").is_err());
-        // trailing commas -> error
+        // trailing commas are invalid JSON
         assert!(extract_json("```json\n{\"a\":1,}\n```").is_err());
-        // non-object -> not object
+        // only an array
         assert!(extract_json("```json\n[1,2]\n```").is_err());
+        // json inside a non-json-labelled block is not taken
+        assert!(extract_json("```yaml\n{\"a\":1}\n```").is_err());
+    }
+
+    #[test]
+    fn project_state_depth_cap_languages_manifests() {
+        let files: Vec<String> = [
+            "pyproject.toml",
+            "mini/core.py",
+            "a/b/c/d/e.rs",
+            ".nox/x",
+            "README.md",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let st = ProjectState::from_files("g", &files, Some(&"x".repeat(3000)));
+        assert_eq!(
+            st.tree,
+            vec!["README.md", "a/b/c/", "mini/core.py", "pyproject.toml"]
+        );
+        assert_eq!(st.languages, vec!["python", "rust"]);
+        assert_eq!(st.manifests, vec!["pyproject.toml"]);
+        assert_eq!(st.readme.as_ref().unwrap().len(), 2000);
+
+        let many: Vec<String> = (0..250).map(|i| format!("f{i:03}.py")).collect();
+        let st = ProjectState::from_files("g", &many, None);
+        assert_eq!(st.tree.len(), 200);
+        assert!(st.tree_truncated);
+        assert!(st.render().contains("truncated at 200"));
+    }
+
+    #[test]
+    fn schema_validation_reports_paths() {
+        let errs = validate_schema(
+            &nox_protocol::design_schema(),
+            &serde_json::json!({"design_version": "one"}),
+        );
+        assert!(!errs.is_empty());
+        assert!(errs.iter().all(|e| e.code == "SCHEMA"));
+        assert!(errs.iter().any(|e| e.path == "/design_version"), "{errs:?}");
+    }
+
+    #[test]
+    fn repair_prompt_contains_errors_and_instruction() {
+        let p = repair_prompt(
+            "R1-design-1",
+            Some(&serde_json::json!({"x":1})),
+            &[LintMsg::new("D5", "", "acceptance has no entries")],
+            2,
+        );
+        assert!(p.contains("round 2"));
+        assert!(p.contains("code=D5 path=- message=acceptance has no entries"));
+        assert!(p.contains("\"x\": 1"));
+        assert!(p.ends_with("Return the full corrected JSON in one ```json block.\n"));
     }
 }

@@ -28,6 +28,12 @@ pub struct RunState {
     pub plan_version: u32,
     pub replans_used: u32,
     pub dynamic_cap: u32,
+    /// `DesignRequested` events seen (request ids `R<run>-design-<n>`)
+    #[serde(default)]
+    pub design_requests: u32,
+    /// `PlanRequested` events seen (request ids `R<run>-decompose-<n>`)
+    #[serde(default)]
+    pub plan_requests: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +172,8 @@ impl State {
                 plan_version: 0,
                 replans_used: 0,
                 dynamic_cap: 1,
+                design_requests: 0,
+                plan_requests: 0,
             },
             tasks: BTreeMap::new(),
             integration_head: String::new(),

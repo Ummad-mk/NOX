@@ -506,6 +506,9 @@ pub enum EventPayload {
         request_id: ids::RequestId,
         prompt_artifact: Option<ids::Hash>,
         planner_kind: PlannerKind,
+        /// prompt template version, e.g. `planner_design_v1`
+        #[serde(default)]
+        prompt_version: Option<String>,
     },
     DesignReceived {
         request_id: ids::RequestId,
@@ -534,6 +537,9 @@ pub enum EventPayload {
         request_id: ids::RequestId,
         prompt_artifact: Option<ids::Hash>,
         planner_kind: PlannerKind,
+        /// prompt template version, e.g. `planner_decompose_v1`
+        #[serde(default)]
+        prompt_version: Option<String>,
     },
     PlanReceived {
         request_id: ids::RequestId,
