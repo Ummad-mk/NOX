@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 blake3 = "1.8.9"
+libc = "0.2.191"
 nox-core = { version = "0.1.0", path = "../nox-core" }
 nox-exec = { version = "0.1.0", path = "../nox-exec" }
 nox-intel = { version = "0.1.0", path = "../nox-intel" }

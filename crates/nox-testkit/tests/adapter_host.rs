@@ -241,7 +241,7 @@ fn protocol_mismatch_is_rejected() {
 }
 
 #[test]
-fn missing_adapter_binary_is_spawn_error() {
+fn missing_adapter_binary_is_not_found() {
     let d = tmp("missing");
     let err = AdapterHost::spawn(&AdapterSpec {
         argv: vec!["/nonexistent/nox-adapter".into()],
@@ -252,7 +252,7 @@ fn missing_adapter_binary_is_spawn_error() {
     })
     .err()
     .unwrap();
-    assert_eq!(err.code(), "ADAPTER_SPAWN_FAILED");
+    assert_eq!(err.code(), "ADAPTER_NOT_FOUND");
 }
 
 #[test]

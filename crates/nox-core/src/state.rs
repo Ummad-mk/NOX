@@ -85,6 +85,12 @@ pub struct TaskState {
     /// hard `depends_on` edges added after repeated merge conflicts (spec 8.6 conflict policy)
     #[serde(default)]
     pub hard_edges: u32,
+    /// failures per class name (ladder input: second INTEGRATION_FAILURE, second TIMEOUT, ...)
+    #[serde(default)]
+    pub class_counts: BTreeMap<String, u32>,
+    /// the last classified failure (class name, evidence excerpt), shown to the next attempt
+    #[serde(default)]
+    pub last_failure: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -262,6 +268,8 @@ impl TaskState {
             granted: false,
             infra_failures: 0,
             hard_edges: 0,
+            class_counts: BTreeMap::new(),
+            last_failure: None,
         }
     }
 

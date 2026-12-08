@@ -1170,6 +1170,7 @@ name = "nox-runtime"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "libc",
  "nox-core",
  "nox-exec",
  "nox-intel",

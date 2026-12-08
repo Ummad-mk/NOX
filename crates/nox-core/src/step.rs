@@ -416,7 +416,9 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             // failed pre-merge / post-rebase / checkpoint results: FailureClassified or merge events follow
         }
         EventPayload::FailureClassified {
-            class, signature, ..
+            class,
+            signature,
+            evidence_excerpt,
         } => {
             if let Some(id) = event.task_id.clone() {
                 let max_att = s.config.max_attempts_per_task.max(1);
@@ -430,6 +432,9 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 }
                 let deps_ok = deps_done_in(&s.tasks, &id);
                 if let Some(t) = s.tasks.get_mut(&id) {
+                    let name = crate::classify::class_name(*class);
+                    *t.class_counts.entry(name.to_string()).or_insert(0) += 1;
+                    t.last_failure = Some((name.to_string(), evidence_excerpt.clone()));
                     if counts {
                         t.attempts_counted += 1;
                         t.signature_history.push(signature.clone());

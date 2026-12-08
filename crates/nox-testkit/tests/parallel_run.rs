@@ -157,13 +157,34 @@ fn failed_attempts_retry_without_blocking_others() {
     assert!(p.leftover_worktrees().is_empty());
 }
 
-fn pause_later(dir: &std::path::Path, hard: bool, after_ms: u64) -> std::thread::JoinHandle<()> {
-    let dir = dir.to_path_buf();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(after_ms));
-        let r = nox_runtime::exec::pause(&dir, hard);
-        assert_eq!(r.code, 0, "{:?}", r.lines[0].json);
-    })
+/// `nox run` that requests a pause `after_ms` after the first dispatch (the run then holds the
+/// writer lock, so the request goes through the control file).
+fn run_pausing(p: &Proj, hard: bool, after_ms: u64) -> (i32, Vec<serde_json::Value>) {
+    let mut lines = Vec::new();
+    let mut pauser = None;
+    let dir = p.dir.clone();
+    let code = nox_runtime::exec::run(
+        &p.dir,
+        &nox_runtime::exec::RunOpts { max_parallel: None },
+        false,
+        &mut |l| {
+            if l.json["type"] == "dispatched" && pauser.is_none() {
+                let dir = dir.clone();
+                pauser = Some(std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(after_ms));
+                    nox_runtime::exec::pause(&dir, hard)
+                }));
+            }
+            lines.push(l.json.clone());
+        },
+    );
+    let r = pauser.expect("nothing dispatched").join().unwrap();
+    assert_eq!(
+        r.lines[0].json["type"], "pause_requested",
+        "{:?}",
+        r.lines[0].json
+    );
+    (code, lines)
 }
 
 #[test]
@@ -180,9 +201,7 @@ fn soft_pause_lets_running_work_finish_then_resume_completes() {
         task("T2", &["b.txt"], &[]),
         task("T3", &["c.txt"], &[]),
     ]);
-    let h = pause_later(&p.dir, false, 300);
-    let (code, lines) = p.run(None);
-    h.join().unwrap();
+    let (code, lines) = run_pausing(&p, false, 200);
     assert_eq!(code, 5, "{lines:#?}");
     let t = p.tasks();
     assert_eq!(t["T1"].0, "done", "running attempt finished and merged");
@@ -206,10 +225,8 @@ fn hard_pause_cancels_without_counting() {
         task("T1", &["a.txt"], &[]),
         task("T2", &["b.txt"], &[]),
     ]);
-    let h = pause_later(&p.dir, true, 500);
     let started = std::time::Instant::now();
-    let (code, lines) = p.run(None);
-    h.join().unwrap();
+    let (code, lines) = run_pausing(&p, true, 300);
     assert_eq!(code, 5, "{lines:#?}");
     assert!(started.elapsed() < std::time::Duration::from_millis(2900));
     let t = p.tasks();

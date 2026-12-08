@@ -852,3 +852,38 @@ fn conflict_policy_requeues_then_hard_edge_then_needs_human() {
     conflict(&mut sim, "T2");
     assert_eq!(sim.s.tasks["T2"].status, TaskStatus::NeedsHuman);
 }
+
+#[test]
+fn ladder_for_task_uses_available_rungs_only() {
+    use nox_core::ladder::for_task;
+    let mut t = TaskState::new("T1", TaskKind::Implement, "c", 2, vec![]);
+    t.level = 3;
+    // non-counted classes never climb
+    assert!(for_task(&t, FailureClass::Infra, "x", 4).is_none());
+    // first test failure: R1 with the failure shown to the next attempt
+    let (from, to, change) = for_task(&t, FailureClass::TestAssert, "a", 4).unwrap();
+    assert_eq!((from, to), (0, 1));
+    assert_eq!(change["add_previous_failure"], true);
+    // a different signature after that climbs to R2 (level + 1)
+    t.attempts_counted = 1;
+    t.rung = 1;
+    t.signature_history = vec!["a".into()];
+    let (_, to, change) = for_task(&t, FailureClass::TestAssert, "b", 4).unwrap();
+    assert_eq!(to, 1);
+    assert!(change.get("set_level").is_none());
+    let (_, to, change) = for_task(&t, FailureClass::TestAssert, "a", 4).unwrap();
+    assert_eq!(to, 2, "same signature twice skips the rest of R1");
+    assert_eq!(change["set_level"], 4);
+    // a second integration failure wants R6 (replan), which has no budget here → R7
+    t.class_counts.insert("INTEGRATION_FAILURE".into(), 1);
+    let (_, to, _) = for_task(&t, FailureClass::IntegrationFailure, "i", 4).unwrap();
+    assert_eq!(to, 7);
+    // missing context wants R3 (wider context), which 4a cannot act on → R7 with a note
+    let (_, to, change) = for_task(&t, FailureClass::ContextMissing, "m", 4).unwrap();
+    assert_eq!(to, 7);
+    assert!(change["note"].as_str().unwrap().contains("R3"));
+    // the attempt cap is R7
+    t.attempts_counted = 3;
+    let (_, to, _) = for_task(&t, FailureClass::TestAssert, "z", 4).unwrap();
+    assert_eq!(to, 7);
+}

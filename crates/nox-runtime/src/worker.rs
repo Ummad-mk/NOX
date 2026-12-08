@@ -26,6 +26,13 @@ pub enum Msg {
     },
     /// an attempt thread finished (its worktree may now be discarded)
     Exited { task_id: String, attempt: u32 },
+    /// red checks mentioned a not-implemented marker; `paths` are the existing files named in
+    /// the failing output (sent just before the `Events` batch carrying the failure)
+    StubHit {
+        task_id: String,
+        attempt: u32,
+        paths: Vec<String>,
+    },
     /// the merge consumer finished one item (`git_error`: failed for a reason other than content)
     MergeDone {
         task_id: String,
@@ -81,6 +88,30 @@ pub struct Verified {
     pub events: Vec<EventPayload>,
     pub passed: bool,
     pub classified: Option<classify::Classified>,
+    /// combined output of the failed checks (tail)
+    pub output: String,
+}
+
+/// Files in `wt` named by `output` when it carries a not-implemented marker (a call into another
+/// task's stub). Tokens are split on whitespace, quotes, brackets, `,` and `:` (so `a.py:12` works).
+pub fn stub_paths(output: &str, wt: &Path) -> Vec<String> {
+    let markers = classify::not_implemented_markers();
+    if !markers.iter().any(|m| output.contains(m.as_str())) {
+        return vec![];
+    }
+    let root = wt.display().to_string();
+    let mut out: Vec<String> = output
+        .split(|c: char| c.is_whitespace() || "\"'`()[]{}<>,:;=".contains(c))
+        .map(|t| t.trim_end_matches('.'))
+        .map(|t| t.strip_prefix(&root).unwrap_or(t).trim_start_matches('/'))
+        .map(|t| t.strip_prefix("./").unwrap_or(t))
+        .filter(|t| !t.is_empty() && t.contains('.') && !t.starts_with(".."))
+        .filter(|t| wt.join(t).is_file())
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 const EXCERPT_CAP: usize = 8 * 1024;
@@ -166,6 +197,7 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
         events,
         passed,
         classified,
+        output: tail(&output, EXCERPT_CAP),
     }
 }
 
@@ -281,9 +313,9 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
         Err(e) => {
             // a wrong protocol / refused initialize will not fix itself → needs a human (ENV)
             let class = match e {
-                AdapterError::ProtocolMismatch { .. } | AdapterError::InitFailed(_) => {
-                    FailureClass::Env
-                }
+                AdapterError::ProtocolMismatch { .. }
+                | AdapterError::InitFailed(_)
+                | AdapterError::NotFound(_) => FailureClass::Env,
                 _ => FailureClass::Infra,
             };
             send(vec![
@@ -462,6 +494,16 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     }
     let v = verify(&card.checks, &wt.path, CheckPhase::PreMerge, &job.checks);
     let mut events = v.events;
+    if v.classified.is_some() {
+        let paths = stub_paths(&v.output, &wt.path);
+        if !paths.is_empty() {
+            let _ = job.tx.send(Msg::StubHit {
+                task_id: card.id.clone(),
+                attempt: job.attempt,
+                paths,
+            });
+        }
+    }
     if let Some(c) = v.classified {
         events.push(EventPayload::FailureClassified {
             class: c.class,

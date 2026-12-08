@@ -36,6 +36,9 @@ pub struct AdapterSpec {
 pub enum AdapterError {
     #[error("adapter could not be started: {0}")]
     Spawn(String),
+    /// the program does not exist or is not executable (will not fix itself)
+    #[error("adapter program not found: {0}")]
+    NotFound(String),
     #[error("adapter did not answer `initialize` in time")]
     InitTimeout,
     #[error("adapter exited during `initialize`: {0}")]
@@ -50,6 +53,7 @@ impl AdapterError {
     pub fn code(&self) -> &'static str {
         match self {
             AdapterError::Spawn(_) => "ADAPTER_SPAWN_FAILED",
+            AdapterError::NotFound(_) => "ADAPTER_NOT_FOUND",
             AdapterError::InitTimeout => "ADAPTER_INIT_TIMEOUT",
             AdapterError::InitCrashed(_) => "ADAPTER_CRASHED",
             AdapterError::ProtocolMismatch { .. } => "ADAPTER_PROTOCOL_MISMATCH",
@@ -148,8 +152,12 @@ impl AdapterHost {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = nox_protocol::spawn::spawn(&mut cmd)
-            .map_err(|e| AdapterError::Spawn(format!("{}: {e}", spec.argv[0])))?;
+        let mut child = nox_protocol::spawn::spawn(&mut cmd).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                AdapterError::NotFound(format!("{}: {e}", spec.argv[0]))
+            }
+            _ => AdapterError::Spawn(format!("{}: {e}", spec.argv[0])),
+        })?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped stdout");
         let mut stderr_pipe = child.stderr.take().expect("piped stderr");

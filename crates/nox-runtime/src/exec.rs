@@ -28,6 +28,23 @@ use std::time::{Duration, Instant};
 /// `nox pause` talks to a live `nox run` through this file: `pause` or `pause-hard`.
 pub const CONTROL_FILE: &str = ".nox/control";
 
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_sigint(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    // a second Ctrl-C terminates immediately
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+    }
+}
+
+/// Ctrl-C during `nox run`: cancel running attempts (not counted), pause the run, exit 130.
+pub fn install_interrupt_handler() {
+    unsafe {
+        libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RunOpts {
     /// overrides `parallel.max_parallel_agents` for this invocation
@@ -146,6 +163,8 @@ struct Engine<'o> {
     out: &'o mut dyn FnMut(&Line),
     fatal: Option<(i32, String)>,
     git_errors: u32,
+    stub_hits: BTreeMap<(String, u32), Vec<String>>,
+    interrupted: bool,
     last_sample: Instant,
     ram_wait_since: Option<Instant>,
 }
@@ -346,6 +365,80 @@ impl Engine<'_> {
         }
     }
 
+    /// A classified failure becomes either a discovered dependency (red checks called into the
+    /// stub of an unfinished task: `EdgeAdded`, not counted) or a ladder step appended to the same
+    /// batch, so no tick can dispatch between the failure and its consequence.
+    fn shape_failure(
+        &self,
+        task_id: &str,
+        mut events: Vec<EventPayload>,
+        stub: Option<Vec<String>>,
+    ) -> Vec<EventPayload> {
+        let Some(i) = events
+            .iter()
+            .position(|e| matches!(e, EventPayload::FailureClassified { .. }))
+        else {
+            return events;
+        };
+        let Some(t) = self.state.tasks.get(task_id) else {
+            return events;
+        };
+        let owners = stub
+            .map(|paths| self.stub_owners(task_id, &paths))
+            .unwrap_or_default();
+        if !owners.is_empty() {
+            events.remove(i);
+            for o in owners {
+                events.push(EventPayload::EdgeAdded {
+                    task_id: task_id.to_string(),
+                    other_id: o,
+                    edge_kind: "depends_on".into(),
+                    reason: "stub_not_implemented".into(),
+                });
+            }
+            return events;
+        }
+        if let EventPayload::FailureClassified {
+            class, signature, ..
+        } = &events[i]
+        {
+            let max = self.state.config.max_attempts_per_task.max(1);
+            if let Some((from, to, change)) = nox_core::ladder::for_task(t, *class, signature, max)
+            {
+                events.insert(
+                    i + 1,
+                    EventPayload::LadderAdvanced {
+                        from_rung: from,
+                        to_rung: to,
+                        change,
+                    },
+                );
+            }
+        }
+        events
+    }
+
+    /// Unfinished tasks (other than `task_id`, and not depending on it) that own one of `paths`.
+    fn stub_owners(&self, task_id: &str, paths: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .state
+            .tasks
+            .values()
+            .filter(|o| o.id != task_id && !o.status.is_terminal())
+            .filter(|o| {
+                paths.iter().any(|p| {
+                    o.files_write
+                        .iter()
+                        .any(|g| nox_core::globs::glob_match(g, p))
+                })
+            })
+            .filter(|o| !depends_transitively(&self.state, &o.id, task_id))
+            .map(|o| o.id.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
     /// Spec 8.6 CONFLICT_POLICY: a task bounced `conflict_requeue_limit` times by content conflicts
     /// gets a hard `conflicts_with` edge to the merged tasks it collided with (never concurrent
     /// again); conflicting past the limit once more with that edge → `needs_human` (reducer).
@@ -418,6 +511,27 @@ impl Engine<'_> {
             EventPayload::MergeSucceeded { new_head, .. } => self.line(
                 json!({"type":"merged","task_id":task,"attempt":a,"head":new_head}),
                 format!("✔ {task} merged → {}", short(new_head)),
+            ),
+            EventPayload::LadderAdvanced {
+                from_rung,
+                to_rung,
+                change,
+            } => self.line(
+                json!({"type":"ladder","task_id":task,"from":from_rung,"to":to_rung,"change":change}),
+                format!(
+                    "  {task}: ladder R{from_rung} → R{to_rung}{}",
+                    change
+                        .get("note")
+                        .and_then(|n| n.as_str())
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default()
+                ),
+            ),
+            EventPayload::EdgeAdded {
+                other_id, reason, ..
+            } if reason == "stub_not_implemented" => self.line(
+                json!({"type":"dependency_discovered","task_id":task,"depends_on":other_id}),
+                format!("  {task} calls the unfinished stub of {other_id}: waits for it (not counted)"),
             ),
             EventPayload::MergeFailed { reason, .. } => self.line(
                 json!({"type":"merge_failed","task_id":task,"attempt":a,"reason":reason}),
@@ -576,7 +690,14 @@ impl Engine<'_> {
             .or(self.backends.first())
             .cloned()
             .expect("at least one backend");
-        let text = prompt::render_task_prompt(&card, None, None);
+        let context = task.last_failure.as_ref().map(|(class, evidence)| {
+            format!(
+                "## Previous attempt\n\nAttempt {} of this task failed ({class}). Fix the cause; do not repeat the same change.\n\n```\n{}\n```\n",
+                attempt.saturating_sub(1),
+                evidence.trim()
+            )
+        });
+        let text = prompt::render_task_prompt(&card, None, context.as_deref());
         let prompt_hash = self
             .artifacts
             .put(text.as_bytes(), "prompt")
@@ -627,7 +748,9 @@ impl Engine<'_> {
                     .and_then(|t| t.in_flight.as_ref())
                     .map(|a| a.attempt)
                     == Some(attempt);
+                let stub = self.stub_hits.remove(&(task_id.clone(), attempt));
                 if live {
+                    let events = self.shape_failure(&task_id, events, stub);
                     let conflict = events.iter().any(|e| {
                         matches!(
                             e,
@@ -643,6 +766,13 @@ impl Engine<'_> {
                         self.conflict_policy(&task_id, attempt, &evs);
                     }
                 }
+            }
+            Msg::StubHit {
+                task_id,
+                attempt,
+                paths,
+            } => {
+                self.stub_hits.insert((task_id, attempt), paths);
             }
             Msg::Exited { task_id, attempt } => {
                 if let Some(w) = self.workers.remove(&(task_id.clone(), attempt)) {
@@ -833,6 +963,24 @@ impl Engine<'_> {
         );
     }
 
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        let cmds = self.emit(vec![(
+            None,
+            None,
+            EventPayload::UserCommand {
+                name: UserCommandName::Pause,
+                args: json!({"hard":true,"reason":"interrupted"}),
+            },
+        )]);
+        self.handle(cmds);
+        self.cancel_running("interrupted");
+        self.line(
+            json!({"type":"pausing","hard":true,"reason":"interrupted"}),
+            "interrupted: running attempts cancelled (not counted); continue with `nox resume`",
+        );
+    }
+
     /// Cancel every live attempt and return its task to `ready` without counting.
     fn cancel_running(&mut self, reason: &str) {
         let live: Vec<(String, u32)> = self.workers.keys().cloned().collect();
@@ -946,6 +1094,9 @@ impl Engine<'_> {
             if let Some((code, _)) = &self.fatal {
                 return *code;
             }
+            if INTERRUPTED.swap(false, Ordering::SeqCst) && !self.interrupted {
+                self.interrupt();
+            }
             self.control();
             self.sample_resources(false);
             self.tick();
@@ -956,6 +1107,7 @@ impl Engine<'_> {
             match self.state.run.status {
                 RunStatus::Finished => return EX_OK,
                 RunStatus::Failed | RunStatus::Aborted if idle => return EX_UNRESOLVED,
+                RunStatus::Paused if idle && self.interrupted => return EX_INTERRUPTED,
                 RunStatus::Paused if idle => return EX_WAITING,
                 RunStatus::Running if idle => {
                     if schedule::stuck(&self.state) {
@@ -1019,6 +1171,7 @@ impl Engine<'_> {
         let reason = match code {
             EX_OK => "all tasks merged".to_string(),
             EX_WAITING => "paused; continue with `nox resume`".to_string(),
+            EX_INTERRUPTED => "interrupted; continue with `nox resume`".to_string(),
             EX_UNRESOLVED => {
                 "some tasks need a human (see `nox tasks`); the rest are merged".to_string()
             }
@@ -1041,6 +1194,25 @@ impl Engine<'_> {
     }
 }
 
+fn depends_transitively(s: &State, from: &str, on: &str) -> bool {
+    let mut stack = vec![from.to_string()];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(t) = s.tasks.get(&id) {
+            for d in &t.depends_on {
+                if d == on {
+                    return true;
+                }
+                stack.push(d.clone());
+            }
+        }
+    }
+    false
+}
+
 fn enum_str<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_value(v)
         .ok()
@@ -1053,6 +1225,10 @@ fn short(c: &str) -> &str {
 }
 
 fn open_writer(root: &Path) -> Result<Store, Report> {
+    open_writer_waiting(root, Duration::from_secs(2))
+}
+
+fn open_writer_waiting(root: &Path, wait: Duration) -> Result<Store, Report> {
     let db = root.join(".nox").join("nox.db");
     if !db.exists() {
         return Err(Report::error(
@@ -1061,7 +1237,14 @@ fn open_writer(root: &Path) -> Result<Store, Report> {
             "no .nox/ here; run `nox init` first",
         ));
     }
-    Store::open_writer(&db).map_err(|e| match e {
+    // a writer that just crashed can hold the lock for a few milliseconds while it exits
+    let deadline = Instant::now() + wait;
+    let mut opened = Store::open_writer(&db);
+    while matches!(opened, Err(StoreError::StoreLocked)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        opened = Store::open_writer(&db);
+    }
+    opened.map_err(|e| match e {
         StoreError::StoreLocked => Report::error(
             EX_USAGE,
             "STORE_LOCKED",
@@ -1203,6 +1386,8 @@ fn start(
         out,
         fatal: None,
         git_errors: 0,
+        stub_hits: BTreeMap::new(),
+        interrupted: false,
         last_sample: Instant::now(),
         ram_wait_since: None,
     };
@@ -1240,7 +1425,8 @@ fn start(
 
 /// `nox pause [--hard]`: signal the live run, or pause the latest run directly when none is active.
 pub fn pause(root: &Path, hard: bool) -> Report {
-    match open_writer(root) {
+    // no waiting: a held lock means a live run, which reads the control file
+    match open_writer_waiting(root, Duration::ZERO) {
         Ok(mut store) => {
             let run_id = store.max_run_id().unwrap_or(0);
             if run_id == 0 {

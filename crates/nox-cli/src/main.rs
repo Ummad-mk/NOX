@@ -155,6 +155,7 @@ fn real_main(cli: Cli) -> i32 {
 
 fn cmd_run(project: &std::path::Path, json: bool, max_parallel: Option<u32>, resume: bool) -> i32 {
     let opts = exec::RunOpts { max_parallel };
+    exec::install_interrupt_handler();
     exec::run(project, &opts, resume, &mut |l| {
         out(json, l.json.clone(), &l.human);
         std::io::stdout().flush().ok();
