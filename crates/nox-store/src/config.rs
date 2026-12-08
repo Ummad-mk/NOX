@@ -80,6 +80,21 @@ pub struct Backend {
     /// tools); unset → `.opencode/skills` for opencode, else skills go into the prompt; `""` → prompt
     #[serde(default)]
     pub skills_dir: Option<String>,
+    /// `local` (a model server on this machine: grants reserve RAM) or `cloud` (no RAM cost)
+    #[serde(default = "d_cloud")]
+    pub kind: String,
+    /// total context of a local model server, divided among its slots
+    #[serde(default)]
+    pub context_window_tokens: u64,
+    /// KV-cache RAM per 1k tokens of a slot's context (local)
+    #[serde(default)]
+    pub ram_per_1k_ctx_mb: u64,
+    /// RAM of the loaded weights, reserved by the first grant on the endpoint (local)
+    #[serde(default)]
+    pub ram_base_mb: u64,
+}
+fn d_cloud() -> String {
+    "cloud".into()
 }
 
 /// Subagent charters (e.g. <https://github.com/Ummad-mk/X-agents>) injected per task kind.
@@ -943,6 +958,12 @@ impl Config {
                     "opencode" | "antigravity" | "grok-build" | "custom"
                 ),
                 "must be opencode | antigravity | grok-build | custom",
+            )?;
+            r(
+                "agents.backends.kind",
+                "<config>",
+                matches!(b.kind.as_str(), "local" | "cloud"),
+                "must be local | cloud",
             )?;
             r(
                 "agents.backends.command",

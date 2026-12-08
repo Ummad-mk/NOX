@@ -31,7 +31,16 @@ pub mod exit {
 }
 
 /// Free system RAM in MiB (F8; sysinfo).
+/// Available RAM in MB. `NOX_FAKE_FREE_RAM_FILE` (tests) names a file holding the number to report.
 pub fn free_ram_mb() -> u64 {
+    if let Some(p) = std::env::var_os("NOX_FAKE_FREE_RAM_FILE") {
+        if let Some(n) = std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return n;
+        }
+    }
     let mut sys = sysinfo::System::new().expect("sysinfo");
     sys.refresh_memory();
     sys.available_memory() / 1024 / 1024

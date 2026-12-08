@@ -76,6 +76,8 @@ struct Sim {
     rng: u64,
     cfg: SimCfg,
     head_n: u64,
+    /// emit random free-RAM samples while working (percent chance per step)
+    ram_sample_pct: u64,
 }
 
 impl Sim {
@@ -242,8 +244,24 @@ impl Sim {
         acted
     }
 
+    fn sample(&mut self, free_ram_mb: u64) {
+        self.apply(
+            None,
+            None,
+            EventPayload::ResourceSample {
+                free_ram_mb,
+                cpu_load_pct: None,
+                endpoints: serde_json::json!({}),
+            },
+        );
+    }
+
     /// Advance one random in-flight piece of work. Returns false when nothing is in flight.
     fn work(&mut self) -> bool {
+        if self.ram_sample_pct > 0 && self.rand(100) < self.ram_sample_pct {
+            let free = self.rand(20_000);
+            self.sample(free);
+        }
         let running: Vec<String> = self
             .s
             .tasks
@@ -385,6 +403,7 @@ fn setup(tasks: &[SimTask], cfg: SimCfg) -> Sim {
         rng: cfg.seed | 1,
         cfg,
         head_n: 0,
+        ram_sample_pct: 0,
     };
     for (i, t) in tasks.iter().enumerate() {
         let c = card(i, t);
@@ -491,6 +510,127 @@ proptest! {
         let sim = simulate(&tasks, SimCfg { cap, endpoints, fail_pct, infra_pct, seed });
         assert_terminated(&sim);
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(120))]
+    /// I5 with RAM (spec 8.3): local endpoints reserve KV cache per grant plus the weights for the
+    /// first grant; free RAM moves at random. The scheduler never grants past the floor.
+    #[test]
+    fn local_endpoints_never_overcommit_ram(
+        tasks in task_strategy(20),
+        cap in 1u32..5,
+        endpoints in proptest::collection::vec(1u32..4, 1..3),
+        per_1k in proptest::collection::vec(20u64..300, 3),
+        base in proptest::collection::vec(500u64..6000, 3),
+        seed in any::<u64>(),
+    ) {
+        let mut sim = setup(&tasks, SimCfg { cap, endpoints: endpoints.clone(), fail_pct: 10, infra_pct: 0, seed });
+        sim.s.config.min_free_ram_mb = 1000;
+        for i in 0..endpoints.len() {
+            sim.s.config.endpoints.insert(
+                format!("m{i}"),
+                nox_core::state::EndpointCfg {
+                    kind: nox_core::state::EndpointKind::Local,
+                    context_window_tokens: 16_000,
+                    ram_per_1k_ctx_mb: per_1k[i],
+                    ram_base_mb: base[i],
+                },
+            );
+        }
+        let initial = {
+            let mut s = State::new(1);
+            s.run.status = RunStatus::Decomposing;
+            s.integration_head = "H0".into();
+            s.resource_snapshot.free_ram_mb = 100_000;
+            s.config = sim.s.config.clone();
+            s.run.dynamic_cap = cap;
+            s
+        };
+        // replay the setup events on top of the RAM config
+        let setup_log = std::mem::take(&mut sim.log);
+        sim.cmds_log.clear();
+        sim.s = initial.clone();
+        sim.seq = 0;
+        for e in setup_log {
+            sim.apply(e.task_id.as_deref(), e.attempt, e.payload);
+        }
+        sim.ram_sample_pct = 25;
+        for _ in 0..20_000 {
+            let acted = sim.tick();
+            let worked = sim.work();
+            if !acted && !worked {
+                // blocked on RAM with nothing running: the machine frees memory
+                sim.sample(100_000);
+                if !sim.tick() && !sim.work() {
+                    break;
+                }
+            }
+        }
+        for t in sim.s.tasks.values() {
+            prop_assert!(matches!(t.status, TaskStatus::Done | TaskStatus::NeedsHuman | TaskStatus::Blocked), "{} ended {:?}", t.id, t.status);
+        }
+        // the simulator's merges carry no attempt, so only I5 is meaningful here
+        let v: Vec<_> = nox_core::invariants::check(&initial, &sim.log)
+            .into_iter()
+            .filter(|v| v.invariant == "I5")
+            .collect();
+        prop_assert!(v.is_empty(), "{:?}", v);
+        let grants = sim.log.iter().filter(|e| matches!(e.payload, EventPayload::GrantIssued { .. })).count();
+        prop_assert!(grants >= tasks.len());
+    }
+}
+
+#[test]
+fn ram_ledger_counts_grants_since_the_sample() {
+    use nox_core::ledger;
+    use nox_core::state::{EndpointCfg, EndpointKind};
+    let tasks: Vec<SimTask> = (0..3)
+        .map(|i| SimTask {
+            deps: vec![],
+            writes: vec![i],
+            lock: None,
+            difficulty: 2,
+        })
+        .collect();
+    let mut sim = setup(
+        &tasks,
+        SimCfg {
+            cap: 3,
+            endpoints: vec![3],
+            fail_pct: 0,
+            infra_pct: 0,
+            seed: 7,
+        },
+    );
+    sim.s.config.min_free_ram_mb = 1000;
+    // 16k context over 3 slots → 5333 tokens per slot → 5 × 200 MB = 1066 MB of KV per grant
+    sim.s.config.endpoints.insert(
+        "m0".into(),
+        EndpointCfg {
+            kind: EndpointKind::Local,
+            context_window_tokens: 16_000,
+            ram_per_1k_ctx_mb: 200,
+            ram_base_mb: 5000,
+        },
+    );
+    sim.sample(8_000);
+    assert_eq!(ledger::grant_ram(&sim.s, "m0", 0), 1066 + 5000);
+    assert_eq!(ledger::grant_ram(&sim.s, "m0", 1), 1066);
+    while sim.tick() {}
+    // 8000 − 6066 = 1934 ≥ 1000; a second grant (1066) would leave 868 < 1000
+    let granted: Vec<&TaskState> = sim.s.tasks.values().filter(|t| t.granted).collect();
+    assert_eq!(granted.len(), 1);
+    assert_eq!(granted[0].granted_ram_mb, 6066);
+    assert_eq!(ledger::available_ram(&sim.s), 1934);
+    // a new sample already includes the running grant: the next one fits
+    sim.sample(4_000);
+    assert_eq!(ledger::available_ram(&sim.s), 4000);
+    while sim.tick() {}
+    assert_eq!(sim.s.tasks.values().filter(|t| t.granted).count(), 3);
+    // cloud endpoints cost nothing
+    sim.s.config.endpoints.get_mut("m0").unwrap().kind = EndpointKind::Cloud;
+    assert_eq!(ledger::grant_ram(&sim.s, "m0", 0), 0);
 }
 
 #[test]

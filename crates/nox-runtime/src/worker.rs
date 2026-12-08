@@ -88,6 +88,21 @@ pub struct CheckEnv {
     pub run_all_checks: bool,
     pub sem: Arc<Semaphore>,
     pub artifacts_dir: PathBuf,
+    /// a check set starts only with this much free RAM (polled every second)
+    pub min_free_ram_mb: u64,
+    /// give up waiting for RAM after this long and run anyway
+    pub ram_wait_max: std::time::Duration,
+}
+
+/// Block until `free_ram_mb ≥ min` (spec 8.3 verification scheduling), at most `max`.
+pub fn wait_for_ram(min: u64, max: std::time::Duration) {
+    if min == 0 {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while crate::free_ram_mb() < min && start.elapsed() < max {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 pub struct Verified {
@@ -126,6 +141,7 @@ const EXCERPT_CAP: usize = 8 * 1024;
 pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) -> Verified {
     let outs = {
         let _permit = env.sem.acquire();
+        wait_for_ram(env.min_free_ram_mb, env.ram_wait_max);
         nox_verify::run_checks(
             checks,
             &nox_verify::VerifyCfg {

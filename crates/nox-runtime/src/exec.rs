@@ -45,6 +45,9 @@ pub fn install_interrupt_handler() {
     }
 }
 
+/// How long NOX waits for RAM (idle run, or a check set) before giving up.
+const RAM_WAIT_S: u64 = 60;
+
 #[derive(Clone, Debug, Default)]
 pub struct RunOpts {
     /// overrides `parallel.max_parallel_agents` for this invocation
@@ -78,6 +81,10 @@ pub fn core_config(cfg: &Config, backends: &[BackendSpec]) -> CoreConfig {
         reroute_after_ticks: cfg.parallel.reroute_after_ticks,
         starvation_ticks: cfg.parallel.starvation_ticks,
         endpoint_slots: backends.iter().map(|b| (b.id.clone(), b.slots)).collect(),
+        endpoints: backends
+            .iter()
+            .map(|b| (b.id.clone(), b.resources.clone()))
+            .collect(),
         ..CoreConfig::default()
     }
 }
@@ -1524,10 +1531,11 @@ impl Engine<'_> {
                         return EX_UNRESOLVED;
                     }
                     let ram_low = self.state.resource_snapshot.free_ram_mb
-                        < self.state.config.min_free_ram_mb;
+                        < self.state.config.min_free_ram_mb
+                        || nox_core::ledger::waiting_for_ram(&self.state);
                     if ram_low {
                         let since = *self.ram_wait_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() > Duration::from_secs(60) {
+                        if since.elapsed() > Duration::from_secs(RAM_WAIT_S) {
                             return EX_RESOURCE_GUARD;
                         }
                         self.sample_resources(true);
@@ -1863,6 +1871,8 @@ fn start(
         run_all_checks: cfg.verification.run_all_checks,
         sem: Arc::new(Semaphore::new(cfg.parallel.max_parallel_checks as usize)),
         artifacts_dir: root.join(".nox/artifacts"),
+        min_free_ram_mb: cfg.parallel.min_free_ram_mb,
+        ram_wait_max: Duration::from_secs(RAM_WAIT_S),
     };
     let (merge_tx, merge_rx) = mpsc::channel();
     let mctx = MergeCtx {
@@ -2401,11 +2411,18 @@ pub fn explain(root: &Path, task: &str) -> Report {
 
 /// All invariants for the latest run: the log checks (`nox_core::invariants`: I1–I4, I8, I9 and
 /// reducer violations) plus I10 once the run has finished (no attempt worktree or branch left).
+/// The state a run's log folds from: the project's core config and the starting cap.
+pub fn initial_state(root: &Path, run_id: i64) -> State {
+    let cfg = Config::load_project(root).unwrap_or_default();
+    let mut s = State::new(run_id);
+    s.config = core_config(&cfg, &backends::resolve(&cfg));
+    s.run.dynamic_cap = s.config.max_parallel_agents;
+    s
+}
+
 pub fn check_invariants(root: &Path) -> Result<(i64, Vec<String>), Report> {
     let (_store, run_id, events) = read_log(root)?;
-    let cfg = Config::load_project(root).unwrap_or_default();
-    let mut initial = State::new(run_id);
-    initial.config = core_config(&cfg, &backends::resolve(&cfg));
+    let initial = initial_state(root, run_id);
     let mut out: Vec<String> = nox_core::invariants::check(&initial, &events)
         .iter()
         .map(|v| v.to_string())

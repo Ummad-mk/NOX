@@ -431,7 +431,7 @@ fn invariant_checker_catches_tampered_logs() {
     let (code, lines) = p.run(None);
     assert_eq!(code, 0, "{lines:#?}");
     let ev = events(&p, run);
-    let mut initial = nox_core::State::new(run);
+    let mut initial = nox_runtime::exec::initial_state(&p.dir, run);
     initial.config.read_write_overlap_serialize = true;
     let check = |ev: &[Event]| -> Vec<&'static str> {
         nox_core::invariants::check(&initial, ev)

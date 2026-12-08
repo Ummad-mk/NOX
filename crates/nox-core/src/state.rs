@@ -79,6 +79,12 @@ pub struct TaskState {
     /// resources granted at dispatch (`GrantIssued`), released with the locks
     #[serde(default)]
     pub granted: bool,
+    /// RAM the grant reserved (`GrantIssued.resources.ram_mb`)
+    #[serde(default)]
+    pub granted_ram_mb: u64,
+    /// seq of the `GrantIssued` (compared with the last resource sample)
+    #[serde(default)]
+    pub grant_seq: u64,
     /// consecutive INFRA failures (free restarts; capped to avoid livelock)
     #[serde(default)]
     pub infra_failures: u32,
@@ -121,6 +127,9 @@ pub struct MergeItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResourceSnapshot {
     pub free_ram_mb: u64,
+    /// seq of the `ResourceSample` that set `free_ram_mb`
+    #[serde(default)]
+    pub sample_seq: u64,
     pub cpu_load_pct: Option<f32>,
     pub endpoints: BTreeMap<String, EndpointSnapshot>,
 }
@@ -170,6 +179,31 @@ pub struct CoreConfig {
     /// consecutive INFRA failures of one task before `needs_human`
     #[serde(default = "d_infra_limit")]
     pub max_infra_failures: u32,
+    /// resource profile per endpoint (spec 8.3); absent → cloud (no RAM cost)
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, EndpointCfg>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointKind {
+    Local,
+    #[default]
+    Cloud,
+}
+
+/// Resource profile of one endpoint (backend).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointCfg {
+    pub kind: EndpointKind,
+    /// total context of the model server (divided among its slots)
+    #[serde(default)]
+    pub context_window_tokens: u64,
+    #[serde(default)]
+    pub ram_per_1k_ctx_mb: u64,
+    /// weights loaded once per endpoint
+    #[serde(default)]
+    pub ram_base_mb: u64,
 }
 
 fn d_infra_limit() -> u32 {
@@ -201,6 +235,7 @@ impl Default for CoreConfig {
             has_stronger_model: false,
             endpoint_slots: BTreeMap::new(),
             max_infra_failures: 3,
+            endpoints: BTreeMap::new(),
         }
     }
 }
@@ -266,6 +301,8 @@ impl TaskState {
             in_flight: None,
             locks_held: vec![],
             granted: false,
+            granted_ram_mb: 0,
+            grant_seq: 0,
             infra_failures: 0,
             hard_edges: 0,
             class_counts: BTreeMap::new(),

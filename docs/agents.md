@@ -28,6 +28,30 @@ kinds = ["docs", "config"]
 A ready task goes to the backend that accepts its kind and has the most free slots. Mixing
 several CLIs in one run therefore needs nothing more than several entries.
 
+### Resources: slots, local models and RAM
+
+A backend never runs more than `slots` attempts at once, and the whole run never more than
+`[parallel] max_parallel_agents`. A backend that serves a model on this machine also reserves RAM
+for every attempt it is granted:
+
+```toml
+[[agents.backends]]
+id = "local"
+profile = "opencode"
+model = "ollama/qwen3-coder"
+slots = 2
+kind = "local"                 # local | cloud (default); cloud attempts cost no local RAM
+context_window_tokens = 32768  # split evenly over the slots
+ram_per_1k_ctx_mb = 120        # KV cache per 1k tokens of a slot's context
+ram_base_mb = 18000            # weights, counted by the first active attempt only
+```
+
+One attempt on `local` reserves `120 × (32768 / 2) / 1000 ≈ 1966` MB, plus 18000 MB when no other
+attempt holds that model. NOX samples free RAM every few seconds and subtracts what it granted since
+the last sample. It only grants when at least `[parallel] min_free_ram_mb` would remain. When RAM
+holds every ready task back for 60 s, the run stops with exit 7 (`resume` continues it). Check sets
+also wait (up to 60 s, polling every second) until `min_free_ram_mb` is free before they start.
+
 | profile | command line | output |
 |---|---|---|
 | `opencode` | `opencode run --format json --auto [-m <model>] [--agent <subagent>] <prompt>` | JSON events → progress, final text, tokens |
