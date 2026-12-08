@@ -41,28 +41,29 @@ pub struct ProcSpec {
 }
 
 /// Kill the entire process tree. Windows: `taskkill /PID <pid> /T /F` (F7 VERIFIED).
-/// Unix (not verified on this host): process-group kill `kill(-pgid, SIGKILL)`.
+/// Unix: `run` spawns every child as the leader of its own process group (pgid == pid),
+/// so `kill -KILL -- -<pgid>` reaches grandchildren too (F7 VERIFIED on macOS).
 pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        let _ = nox_protocol::spawn::quiet_status(Command::new("taskkill").args([
+            "/PID",
+            &pid.to_string(),
+            "/T",
+            "/F",
+        ]));
     }
     #[cfg(unix)]
     {
-        // best-effort: negative pgid kills group; fall back to pid
-        unsafe {
-            libc_kill(-(pid as i32), 9);
-            libc_kill(pid as i32, 9);
-        }
+        let _ = nox_protocol::spawn::quiet_status(Command::new("kill").args([
+            "-KILL",
+            "--",
+            &format!("-{pid}"),
+        ]));
+        let _ = nox_protocol::spawn::quiet_status(
+            Command::new("kill").args(["-KILL", &pid.to_string()]),
+        );
     }
-}
-
-#[cfg(unix)]
-fn libc_kill(pid: i32, sig: i32) {
-    let _ = pid;
-    let _ = sig; /* F7 Linux/macOS UNVERIFIED-BY-AGENT; runtime uses `nix`/`libc` in non-core */
 }
 
 /// Run argv with timeout + tree-kill + 1 MiB caps. `argv[0]` must be allowed by caller (command allowlist; nox-core).
@@ -85,8 +86,13 @@ pub fn run(spec: &ProcSpec) -> ProcOut {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
-    let mut child = match cmd.spawn() {
+    let mut child = match nox_protocol::spawn::spawn(&mut cmd) {
         Ok(c) => c,
         Err(_) => return spawn_failed(),
     };

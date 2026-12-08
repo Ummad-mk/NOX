@@ -1,7 +1,10 @@
-//! `schedule::tick` (NOX spec 8.3), pure. Fully implemented; Phase-2 exercised with max_parallel_agents=1.
+//! `schedule::tick` (NOX spec 8.3), pure: caps, conflicts against active ∪ granted-this-tick,
+//! `SelectModel` before dispatch, per-endpoint slots, RAM guard, all-or-nothing locks,
+//! starvation guard (`skipped_ticks` → `head_reservation`).
 
 use crate::state::{State, TaskState};
 use nox_protocol::{Command, TaskStatus, Timestamp};
+use std::collections::BTreeMap;
 
 /// `globs_may_overlap` re-export.
 pub use crate::globs::globs_may_overlap;
@@ -44,188 +47,323 @@ pub fn conflicts(a: &TaskState, b: &TaskState, read_write_overlap_serialize: boo
     false
 }
 
-const ACTIVE: &[TaskStatus] = &[
-    TaskStatus::Running,
-    TaskStatus::Verifying,
-    TaskStatus::Verified,
-    TaskStatus::Queued,
-    TaskStatus::Merging,
-];
-
 /// `critical_path_weight(T)` = longest path through dependents among not-done, weighted by difficulty.
 pub fn critical_path_weight(state: &State, id: &str) -> u32 {
-    fn visit(state: &State, id: &str, seen: &mut std::collections::BTreeSet<String>) -> u32 {
-        if !seen.insert(id.to_string()) {
-            return 0;
-        }
-        let t = match state.tasks.get(id) {
-            Some(t) if !t.status.is_terminal() => t,
-            _ => {
-                seen.remove(id);
-                return 0;
-            }
-        };
-        let mut best = 0u32;
-        for (other_id, other) in &state.tasks {
-            if !other.status.is_terminal() && other.depends_on.iter().any(|d| d == id) {
-                best = best.max(visit(state, other_id, seen));
-            }
-        }
-        seen.remove(id);
-        t.difficulty as u32 + best
-    }
-    visit(state, id, &mut std::collections::BTreeSet::new())
+    weights(state).get(id).copied().unwrap_or(0)
 }
 
-/// `schedule::tick(state, now) -> Vec<Command>`. (`now` injected; nox-core reads no clock.)
-pub fn tick(state: &State, _now: &Timestamp) -> Vec<Command> {
-    if state.run.status != nox_protocol::RunStatus::Running || state.paused {
-        return vec![];
+/// Critical-path weights for every non-terminal task (memoised DFS over dependents).
+pub fn weights(state: &State) -> BTreeMap<String, u32> {
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for t in state.tasks.values() {
+        if t.status.is_terminal() {
+            continue;
+        }
+        for d in &t.depends_on {
+            dependents
+                .entry(d.as_str())
+                .or_default()
+                .push(t.id.as_str());
+        }
     }
+    fn visit<'a>(
+        id: &'a str,
+        state: &'a State,
+        dependents: &BTreeMap<&'a str, Vec<&'a str>>,
+        memo: &mut BTreeMap<String, u32>,
+        stack: &mut Vec<&'a str>,
+    ) -> u32 {
+        if let Some(w) = memo.get(id) {
+            return *w;
+        }
+        let Some(t) = state.tasks.get(id).filter(|t| !t.status.is_terminal()) else {
+            return 0;
+        };
+        if stack.contains(&id) {
+            return 0; // cycle guard (plans are acyclic by lint P2)
+        }
+        stack.push(id);
+        let best = dependents
+            .get(id)
+            .map(|ds| {
+                ds.iter()
+                    .map(|d| visit(d, state, dependents, memo, stack))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        stack.pop();
+        let w = t.difficulty as u32 + best;
+        memo.insert(id.to_string(), w);
+        w
+    }
+    let mut memo = BTreeMap::new();
+    for id in state.tasks.keys() {
+        visit(id, state, &dependents, &mut memo, &mut Vec::new());
+    }
+    memo
+}
 
-    let cfg = &state.config;
-    let cap = cfg.max_parallel_agents.min(state.run.dynamic_cap.max(1));
-    let in_flight = state
+/// Scheduler bookkeeping that only affects fairness (never safety): `skipped_ticks` per task and the
+/// `head_reservation`. Owned by the runtime loop and passed to every tick; volatile across restarts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchedMemo {
+    pub skipped_ticks: BTreeMap<String, u32>,
+    pub head_reservation: Option<String>,
+}
+
+/// Endpoint slots in use: tasks holding a grant on `model` (dispatched, not yet enqueued).
+pub fn slots_in_use(state: &State, model: &str) -> u32 {
+    state
+        .tasks
+        .values()
+        .filter(|t| t.granted && t.model_id.as_deref() == Some(model))
+        .count() as u32
+}
+
+fn slots_for(state: &State, model: &str) -> u32 {
+    state.config.endpoint_slots.get(model).copied().unwrap_or(1)
+}
+
+/// Tasks currently holding agent capacity (`running`; spec 8.3 `in_flight`).
+pub fn in_flight(state: &State) -> usize {
+    state
         .tasks
         .values()
         .filter(|t| t.status == TaskStatus::Running)
-        .count();
+        .count()
+}
 
-    // ready ordering: critical_path_weight desc, then seq asc (skipped_ticks not tracked in core Phase-2 snapshot; stable)
+/// `schedule::tick(state, now) -> Vec<Command>` with a throwaway memo (tests / one-shot callers).
+pub fn tick(state: &State, now: &Timestamp) -> Vec<Command> {
+    tick_with(state, now, &mut SchedMemo::default())
+}
+
+/// `schedule::tick` (spec 8.3). Pure apart from updating `memo`.
+pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<Command> {
+    if state.run.status != nox_protocol::RunStatus::Running || state.paused {
+        return vec![];
+    }
+    let cfg = &state.config;
+    let cap = cfg
+        .max_parallel_agents
+        .min(state.run.dynamic_cap.max(1))
+        .max(1) as usize;
+    let in_flight = in_flight(state);
+    let w = weights(state);
+
     let mut ready: Vec<&TaskState> = state
         .tasks
         .values()
-        .filter(|t| t.ready(&state.tasks))
+        .filter(|t| t.in_flight.is_none() && t.ready(&state.tasks))
         .collect();
     ready.sort_by(|a, b| {
-        critical_path_weight(state, &b.id)
-            .cmp(&critical_path_weight(state, &a.id))
+        let wa = w.get(&a.id).copied().unwrap_or(0);
+        let wb = w.get(&b.id).copied().unwrap_or(0);
+        let sa = memo.skipped_ticks.get(&a.id).copied().unwrap_or(0);
+        let sb = memo.skipped_ticks.get(&b.id).copied().unwrap_or(0);
+        wb.cmp(&wa)
+            .then(sb.cmp(&sa))
             .then(a.seq.cmp(&b.seq))
             .then(a.id.cmp(&b.id))
     });
+    // a reservation for a task that is no longer ready is stale
+    if let Some(h) = &memo.head_reservation {
+        if !ready.iter().any(|t| &t.id == h) {
+            memo.head_reservation = None;
+        }
+    }
 
-    let active_set: Vec<&TaskState> = state
-        .tasks
-        .values()
-        .filter(|t| ACTIVE.contains(&t.status))
-        .collect();
-    let mut granted_now: Vec<String> = Vec::new();
+    let active: Vec<&TaskState> = state.tasks.values().filter(|t| t.is_active()).collect();
+    let mut granted: Vec<&TaskState> = Vec::new();
+    let mut granted_slots: BTreeMap<String, u32> = BTreeMap::new();
+    let mut granted_ram: u64 = 0;
     let mut cmds = Vec::new();
-    let base_commit = state.integration_head.clone();
 
     for t in ready {
-        if in_flight + granted_now.len() >= cap as usize {
+        if in_flight + granted.len() >= cap {
             break;
         }
-        // no dispatch before deps done (merged)
-        if !t.depends_on.iter().all(|d| {
-            state
-                .tasks
-                .get(d)
-                .map(|x| x.status == TaskStatus::Done)
-                .unwrap_or(false)
-        }) {
-            continue;
-        }
-        // conflicts with active + granted this tick
-        let conflicts_with_any = active_set
+        let blocked_by_conflict = active
             .iter()
-            .any(|u| u.id != t.id && conflicts(t, u, cfg.read_write_overlap_serialize))
-            || granted_now.iter().any(|g| {
-                state
-                    .tasks
-                    .get(g)
-                    .map(|u| u.id != t.id && conflicts(t, u, cfg.read_write_overlap_serialize))
-                    .unwrap_or(false)
-            });
-        if conflicts_with_any {
+            .chain(granted.iter())
+            .any(|u| u.id != t.id && conflicts(t, u, cfg.read_write_overlap_serialize));
+        if blocked_by_conflict {
+            *memo.skipped_ticks.entry(t.id.clone()).or_default() += 1;
             continue;
         }
-        // model selection first
-        if !t.router_decisions_has(state, &t.id) {
+        let Some(model) = t
+            .model_id
+            .clone()
+            .filter(|_| state.router_decisions.contains_key(&t.id))
+        else {
             cmds.push(Command::SelectModel {
                 task_id: t.id.clone(),
                 attempt: t.attempts_total + 1,
                 exclude: t.excluded_models.clone(),
             });
-            continue; // next tick after ModelSelected
+            continue;
+        };
+        // starvation guard: while a reservation exists, others competing for its endpoint wait
+        if let Some(h) = &memo.head_reservation {
+            if h != &t.id {
+                let competes = state
+                    .tasks
+                    .get(h)
+                    .and_then(|ht| ht.model_id.as_deref())
+                    .map(|m| m == model)
+                    .unwrap_or(true);
+                if competes {
+                    continue;
+                }
+            }
         }
-        // resource ledger (RAM guard; endpoint slot; all-or-nothing locks)
-        if !can_grant(state, t) {
+        let used = slots_in_use(state, &model) + granted_slots.get(&model).copied().unwrap_or(0);
+        let slot_ok = used < slots_for(state, &model);
+        let need = crate::ledger::grant_ram(
+            state,
+            &model,
+            granted_slots.get(&model).copied().unwrap_or(0) as usize,
+        );
+        let ram_ok = crate::ledger::ram_fits(state, granted_ram, need);
+        let locks_ok = t.locks.iter().all(|l| {
+            !state
+                .tasks
+                .values()
+                .chain(granted.iter().copied())
+                .any(|u| u.id != t.id && u.locks_held.contains(l))
+                && !granted.iter().any(|u| u.locks.contains(l))
+        });
+        if !(slot_ok && ram_ok && locks_ok) {
+            let n = memo.skipped_ticks.entry(t.id.clone()).or_default();
+            *n += 1;
+            if *n >= cfg.starvation_ticks.max(1) && memo.head_reservation.is_none() {
+                memo.head_reservation = Some(t.id.clone());
+            }
             continue;
         }
-        granted_now.push(t.id.clone());
+        *granted_slots.entry(model.clone()).or_default() += 1;
+        granted_ram += need;
+        granted.push(t);
+        if memo.head_reservation.as_deref() == Some(&t.id) {
+            memo.head_reservation = None;
+        }
+        memo.skipped_ticks.remove(&t.id);
         cmds.push(Command::DispatchTask {
             task_id: t.id.clone(),
-            base_commit: base_commit.clone(),
-            grants: serde_json::json!({}),
+            base_commit: state.integration_head.clone(),
+            grants: serde_json::json!({
+                "endpoint": model,
+                "endpoint_slot": 1,
+                "ram_mb": need,
+                "locks": t.locks,
+            }),
         });
     }
     cmds
 }
 
-fn can_grant(state: &State, t: &TaskState) -> bool {
-    let free = state.resource_snapshot.free_ram_mb;
-    if free < state.config.min_free_ram_mb {
-        return false;
-    }
-    // locks all-or-nothing vs active set
-    for l in &t.locks {
-        if state.tasks.values().any(|u| {
-            u.id != t.id
-                && u.status != TaskStatus::Done
-                && u.locks.iter().any(|m| m == l)
-                && ACTIVE.contains(&u.status)
-        }) {
-            return false;
-        }
-    }
-    // endpoint slot (if model known + endpoint snapshot present; conservative default ok)
-    true
+/// No task can make progress: nothing active, nothing dispatchable now or later, but some tasks
+/// are not terminal (they are `needs_human`, or `blocked` behind one). Spec 8.9 failure isolation.
+pub fn stuck(state: &State) -> bool {
+    let any_open = state.tasks.values().any(|t| !t.status.is_terminal());
+    let any_progress = state.tasks.values().any(|t| {
+        t.is_active()
+            || matches!(t.status, TaskStatus::Ready | TaskStatus::Pending)
+                && !depends_on_needs_human(state, t)
+    });
+    any_open && !any_progress
 }
 
-trait RouterCheck {
-    fn router_decisions_has(&self, state: &State, id: &str) -> bool;
-}
-impl RouterCheck for TaskState {
-    fn router_decisions_has(&self, state: &State, id: &str) -> bool {
-        state.router_decisions.contains_key(id)
+fn depends_on_needs_human(state: &State, t: &TaskState) -> bool {
+    let mut stack: Vec<&str> = t.depends_on.iter().map(|s| s.as_str()).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(d) = stack.pop() {
+        if !seen.insert(d) {
+            continue;
+        }
+        if let Some(u) = state.tasks.get(d) {
+            if matches!(
+                u.status,
+                TaskStatus::NeedsHuman | TaskStatus::Abandoned | TaskStatus::Blocked
+            ) {
+                return true;
+            }
+            stack.extend(u.depends_on.iter().map(|s| s.as_str()));
+        }
     }
+    false
+}
+
+/// Transitive dependents of `id` (used by integration reset, spec 8.7 step 4).
+pub fn transitive_dependents(state: &State, id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut frontier = vec![id.to_string()];
+    while let Some(cur) = frontier.pop() {
+        for t in state.tasks.values() {
+            if t.depends_on.contains(&cur) && !out.contains(&t.id) {
+                out.push(t.id.clone());
+                frontier.push(t.id.clone());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// propagate `blocked` to dependents of needs_human/abandoned; restore when dep returns.
 pub fn propagate_blocked(state: &mut State) {
-    let bad: std::collections::BTreeSet<String> = state
+    loop {
+        let statuses: BTreeMap<String, TaskStatus> = state
+            .tasks
+            .iter()
+            .map(|(k, v)| (k.clone(), v.status))
+            .collect();
+        let bad = |d: &String| {
+            matches!(
+                statuses.get(d),
+                Some(TaskStatus::NeedsHuman | TaskStatus::Abandoned | TaskStatus::Blocked)
+            )
+        };
+        let mut changed = false;
+        for t in state.tasks.values_mut() {
+            if t.status.is_terminal() || t.is_active() {
+                continue;
+            }
+            let dep_bad = t.depends_on.iter().any(bad);
+            if dep_bad && matches!(t.status, TaskStatus::Pending | TaskStatus::Ready) {
+                t.status = TaskStatus::Blocked;
+                changed = true;
+            } else if !dep_bad && t.status == TaskStatus::Blocked {
+                let dep_ok = t
+                    .depends_on
+                    .iter()
+                    .all(|d| statuses.get(d) == Some(&TaskStatus::Done));
+                t.status = if dep_ok {
+                    TaskStatus::Ready
+                } else {
+                    TaskStatus::Pending
+                };
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// `pending` tasks whose dependencies are all `done` become `ready`.
+pub fn promote_ready(state: &mut State) {
+    let done: std::collections::BTreeSet<String> = state
         .tasks
         .values()
-        .filter(|t| t.status == TaskStatus::NeedsHuman || t.status == TaskStatus::Abandoned)
+        .filter(|t| t.status == TaskStatus::Done)
         .map(|t| t.id.clone())
         .collect();
-    // snapshot statuses
-    let statuses: std::collections::BTreeMap<String, TaskStatus> = state
-        .tasks
-        .iter()
-        .map(|(k, v)| (k.clone(), v.status))
-        .collect();
     for t in state.tasks.values_mut() {
-        if t.status.is_terminal() {
-            continue;
-        }
-        let dep_bad = t.depends_on.iter().any(|d| bad.contains(d));
-        let dep_ok = t.depends_on.iter().all(|d| {
-            statuses
-                .get(d)
-                .map(|s| *s == TaskStatus::Done)
-                .unwrap_or(false)
-        });
-        if dep_bad && !matches!(t.status, TaskStatus::Blocked) {
-            t.status = TaskStatus::Blocked;
-        } else if !dep_bad && t.status == TaskStatus::Blocked {
-            t.status = if dep_ok {
-                TaskStatus::Ready
-            } else {
-                TaskStatus::Pending
-            };
+        if t.status == TaskStatus::Pending && t.depends_on.iter().all(|d| done.contains(d)) {
+            t.status = TaskStatus::Ready;
         }
     }
 }

@@ -172,6 +172,8 @@ fn task(id: &str, kind: TaskKind, files_write: Vec<String>) -> TaskCard {
         }],
         difficulty: 2,
         est_context_tokens: 100,
+        subagent: None,
+        skills: vec![],
     }
 }
 
@@ -338,6 +340,8 @@ fn arb_event() -> impl proptest::strategy::Strategy<Value = Event> {
             9 => EventPayload::TaskCreated {
                 card_artifact: None,
                 parent: None,
+                card: None,
+                group_id: None,
             },
             10 => EventPayload::Unknown,
             _ => EventPayload::RunPaused { reason: None },

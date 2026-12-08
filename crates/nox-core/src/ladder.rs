@@ -308,3 +308,86 @@ fn next_safer_format(f: nox_protocol::EditFormat) -> nox_protocol::EditFormat {
 pub fn progression() -> [Rung; 6] {
     [Rung::R1, Rung::R2, Rung::R3, Rung::R4, Rung::R5, Rung::R6]
 }
+
+/// Rungs the 4a runtime can act on. R3 (wide context), R4 (split), R5 (stronger model) and
+/// R6 (replan) need the index, router and planner loop of later phases, so they are skipped.
+pub const AVAILABLE: [Rung; 4] = [Rung::R0, Rung::R1, Rung::R2, Rung::R7];
+
+/// One ladder step for a classified failure of `t` (state *before* the failure is applied).
+/// `None` for failures that never count (INFRA, ENV, FLAKY): the reducer handles those.
+pub fn for_task(
+    t: &crate::state::TaskState,
+    class: FailureClass,
+    signature: &str,
+    max_attempts_per_task: u32,
+) -> Option<(u8, u8, serde_json::Value)> {
+    if matches!(
+        class,
+        FailureClass::Infra | FailureClass::Env | FailureClass::Flaky
+    ) {
+        return None;
+    }
+    let n = |c: &str| t.class_counts.get(c).copied().unwrap_or(0);
+    let state = TaskLadderState {
+        rung: t.rung,
+        level: t.level,
+        attempts_counted: t.attempts_counted,
+        max_attempts_per_task,
+        signature_history: t.signature_history.clone(),
+        r0_used: n("EDIT_APPLY_FAILED") > 0,
+        integration_failures: n("INTEGRATION_FAILURE"),
+        boundary_violations: n("BOUNDARY_VIOLATION"),
+        timeout_used_r1: n("TIMEOUT") > 0,
+        oom_used_r1: n("OOM") > 0,
+        edit_format: nox_protocol::EditFormat::WholeFile,
+        ..Default::default()
+    };
+    let cfg = LadderConfig {
+        max_attempts_per_task,
+        ..Default::default()
+    };
+    let card = TaskCard {
+        id: t.id.clone(),
+        title: String::new(),
+        kind: t.kind,
+        component: t.component.clone(),
+        goal: String::new(),
+        depends_on: vec![],
+        conflicts_with: vec![],
+        files_write: vec![],
+        files_read: vec![],
+        contracts: vec![],
+        locks: vec![],
+        steps: vec![],
+        boundaries: vec![],
+        hints: vec![],
+        examples: vec![],
+        pitfalls: vec![],
+        checks: vec![],
+        difficulty: t.difficulty,
+        est_context_tokens: 0,
+        subagent: None,
+        skills: vec![],
+    };
+    let d = next(&state, class, signature, &card, &cfg);
+    let wanted = d.rung;
+    let rung = if AVAILABLE.contains(&wanted) {
+        wanted
+    } else {
+        Rung::R7
+    };
+    let mut change = serde_json::json!({
+        "rung": format!("{rung:?}"),
+        "add_previous_failure": rung != Rung::R7,
+    });
+    if rung == Rung::R2 {
+        change["set_level"] = (d.change.set_level.unwrap_or(t.level + 1).min(5)).into();
+    }
+    if rung == Rung::R0 {
+        change["edit_format"] = "whole_file".into();
+    }
+    if wanted != rung {
+        change["note"] = format!("{wanted:?} is not available yet; needs a human").into();
+    }
+    Some((t.rung, rung as u8, change))
+}

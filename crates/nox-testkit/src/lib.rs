@@ -1,5 +1,7 @@
 //! nox-testkit: VirtualClock, in-memory store, event builders. (NOX spec Phase 1.)
 
+pub mod mock_adapter;
+
 pub use nox_core;
 pub use nox_store::Store;
 

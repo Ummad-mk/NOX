@@ -1,0 +1,18 @@
+[package]
+name = "nox-cli-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NOX adapter that drives a coding-agent CLI (OpenCode, Antigravity, Grok Build, custom)"
+
+[[bin]]
+name = "nox-cli-agent"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+nox-protocol = { version = "0.1.0", path = "../../crates/nox-protocol" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+nox-runtime = { version = "0.1.0", path = "../../crates/nox-runtime" }

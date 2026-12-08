@@ -1,4 +1,4 @@
-﻿#!/bin/sh
+#!/bin/sh
 # Phase 1 performance gates (release; #[ignore] tests + `nox status` cold start). Record numbers in DECISIONS.md.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

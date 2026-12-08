@@ -1,20 +1,13 @@
-//! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines. Phase 1 skeleton.
+//! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines.
 
 use clap::{Parser, Subcommand};
+use nox_runtime::exec;
+use nox_runtime::exit::*;
+use nox_runtime::planning::{self, Report};
 use nox_runtime::{Config, Store};
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::Command as SysCommand;
-
-// NOX exit codes (spec 2.9)
-pub const EX_OK: i32 = 0;
-pub const EX_UNEXPECTED: i32 = 1;
-pub const EX_USAGE: i32 = 2;
-pub const EX_VALIDATION: i32 = 3;
-pub const EX_UNRESOLVED: i32 = 4;
-pub const EX_WAITING: i32 = 5;
-pub const EX_TOOL_MISSING: i32 = 6;
-pub const EX_RESOURCE_GUARD: i32 = 7;
-pub const EX_INTERRUPTED: i32 = 130;
 
 #[derive(Parser)]
 #[command(name = "nox", version, about = "NOX — Neural Orchestration eXpert")]
@@ -50,8 +43,83 @@ enum Cmd {
         #[arg(long)]
         run: Option<i64>,
     },
+    /// Start a run: `nox plan "<goal>"` writes the design prompt file (exit 5).
+    /// `--reply <file>` feeds back the planner's reply; `--dry-run` previews the accepted plan.
+    Plan {
+        /// what the run should build
+        goal: Option<String>,
+        /// planner reply file for the open request
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["goal", "dry_run"])]
+        reply: Option<PathBuf>,
+        /// print the accepted plan as a table + parallelism preview
+        #[arg(long, conflicts_with = "goal")]
+        dry_run: bool,
+    },
+    /// Approve the design awaiting approval → integration branch, stubs/tests commit, decompose prompt.
+    Approve {
+        /// skip the confirmation question
+        #[arg(long)]
+        yes: bool,
+        /// note recorded with the approval
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Reject the design awaiting approval; the note is appended to the next design prompt.
+    Reject {
+        #[arg(long)]
+        note: String,
+    },
+    /// Execute the accepted plan with parallel agents (exit 0 merged, 4 needs human, 5 paused).
+    Run {
+        /// override `parallel.max_parallel_agents` for this run
+        #[arg(long, value_name = "N")]
+        max_parallel: Option<u32>,
+        /// where agents come from for this run: x-agents | ide | auto | off
+        #[arg(long, value_name = "PROVIDER")]
+        subagents: Option<String>,
+    },
+    /// Continue a paused or interrupted run.
+    Resume {
+        #[arg(long, value_name = "N")]
+        max_parallel: Option<u32>,
+        #[arg(long, value_name = "PROVIDER")]
+        subagents: Option<String>,
+    },
+    /// List the run's tasks with status, attempts and backend.
+    Tasks,
+    /// Pause the run: no new dispatch; `--hard` also cancels running attempts (not counted).
+    Pause {
+        #[arg(long)]
+        hard: bool,
+    },
+    /// Explain one task: attempts, failures, ladder steps, and what to do next.
+    Explain { task: String },
+    /// Give a needs-human / blocked / abandoned task a fresh attempt budget.
+    Retry { task: String },
+    /// Give up on a task (its dependents become blocked).
+    Abandon { task: String },
+    /// Replay the event log and check it is deterministic and invariant-clean.
+    Replay,
+    /// Show the task-kind → subagent charter mapping; `--sync` clones/pulls `[subagents] source`.
+    Subagents {
+        /// fetch `[subagents] source` (at `ref`) and record `.nox/subagents.lock`
+        #[arg(long)]
+        sync: bool,
+        #[command(subcommand)]
+        action: Option<SubagentsCmd>,
+    },
     /// Version info.
     Version,
+}
+
+#[derive(Subcommand)]
+enum SubagentsCmd {
+    /// Every agent, skill and command in the catalog.
+    List,
+    /// One agent, skill or command in full.
+    Show { id: String },
+    /// Switch where agents come from (saved in .nox/settings.toml): x-agents | ide | auto | off
+    Use { provider: String },
 }
 
 fn out(json: bool, obj: serde_json::Value, human: &str) {
@@ -60,6 +128,13 @@ fn out(json: bool, obj: serde_json::Value, human: &str) {
     } else {
         println!("{human}");
     }
+}
+
+fn print_report(json: bool, r: &Report) -> i32 {
+    for l in &r.lines {
+        out(json, l.json.clone(), &l.human);
+    }
+    r.code
 }
 
 fn main() {
@@ -83,7 +158,101 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Init { git_init } => cmd_init(&project, json, git_init),
         Cmd::Doctor => cmd_doctor(&project, json),
         Cmd::Status { run } => cmd_status(&project, json, run),
+        Cmd::Plan {
+            goal,
+            reply,
+            dry_run,
+        } => match (goal, reply, dry_run) {
+            (_, Some(file), _) => print_report(json, &planning::plan_reply(&project, &file)),
+            (_, None, true) => print_report(json, &planning::dry_run(&project)),
+            (Some(goal), None, false) => print_report(json, &planning::plan_start(&project, &goal)),
+            (None, None, false) => {
+                out(
+                    json,
+                    serde_json::json!({"type":"error","code":"USAGE","message":"give a goal, --reply <file>, or --dry-run"}),
+                    "usage: nox plan \"<goal>\" | nox plan --reply <file> | nox plan --dry-run",
+                );
+                EX_USAGE
+            }
+        },
+        Cmd::Approve { yes, note } => cmd_approve(&project, json, yes, note.as_deref()),
+        Cmd::Reject { note } => print_report(json, &planning::reject(&project, &note)),
+        Cmd::Run {
+            max_parallel,
+            subagents,
+        } => cmd_run(&project, json, max_parallel, subagents, false),
+        Cmd::Resume {
+            max_parallel,
+            subagents,
+        } => cmd_run(&project, json, max_parallel, subagents, true),
+        Cmd::Tasks => print_report(json, &exec::tasks(&project)),
+        Cmd::Pause { hard } => print_report(json, &exec::pause(&project, hard)),
+        Cmd::Explain { task } => print_report(json, &exec::explain(&project, &task)),
+        Cmd::Retry { task } => print_report(json, &exec::task_command(&project, &task, true)),
+        Cmd::Abandon { task } => print_report(json, &exec::task_command(&project, &task, false)),
+        Cmd::Replay => print_report(json, &exec::replay(&project)),
+        Cmd::Subagents { sync, action } => {
+            use nox_runtime::subagents::Action;
+            let action = match action {
+                None => Action::Status { sync },
+                Some(SubagentsCmd::List) => Action::List,
+                Some(SubagentsCmd::Show { id }) => Action::Show(id),
+                Some(SubagentsCmd::Use { provider }) => Action::Use(provider),
+            };
+            if sync && !matches!(action, Action::Status { .. }) {
+                let r = nox_runtime::subagents::command(&project, Action::Status { sync: true });
+                if r.code != EX_OK {
+                    return print_report(json, &r);
+                }
+            }
+            print_report(json, &nox_runtime::subagents::command(&project, action))
+        }
     }
+}
+
+fn cmd_run(
+    project: &std::path::Path,
+    json: bool,
+    max_parallel: Option<u32>,
+    subagents: Option<String>,
+    resume: bool,
+) -> i32 {
+    let opts = exec::RunOpts {
+        max_parallel,
+        subagents,
+    };
+    exec::install_interrupt_handler();
+    exec::run(project, &opts, resume, &mut |l| {
+        out(json, l.json.clone(), &l.human);
+        std::io::stdout().flush().ok();
+    })
+}
+
+fn cmd_approve(project: &std::path::Path, json: bool, yes: bool, note: Option<&str>) -> i32 {
+    if json && !yes {
+        out(
+            json,
+            serde_json::json!({"type":"error","code":"USAGE","message":"--json needs --yes (no interactive confirmation)"}),
+            "",
+        );
+        return EX_USAGE;
+    }
+    let screen = planning::approval_screen(project);
+    let code = print_report(json, &screen);
+    if code != EX_OK {
+        return code;
+    }
+    if !yes {
+        print!("\nApprove this design? [y/N] ");
+        std::io::stdout().flush().ok();
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer).ok();
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("not approved; nothing changed (use `nox reject --note \"…\"` to ask for a new design)");
+            return EX_WAITING;
+        }
+    }
+    print_report(json, &planning::approve(project, note))
 }
 
 const NOX_TOML_TEMPLATE: &str = include_str!("nox.toml.template");
@@ -257,6 +426,15 @@ fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
         detail: format!("adapter={adapter} (no-lock-in; any tool)"),
     });
 
+    // backends, their agent CLIs, subagent charters (WARN)
+    for (name, status, detail) in nox_runtime::subagents::diagnose(project, &cfg) {
+        checks.push(Check {
+            name,
+            status,
+            detail,
+        });
+    }
+
     // model endpoints reachable (timeout 2s; WARN in Phase 1)
     if cfg.models.list.is_empty() {
         checks.push(Check {
@@ -309,12 +487,22 @@ fn cmd_status(project: &std::path::Path, json: bool, run: Option<i64>) -> i32 {
     match Store::open_readonly(&db) {
         Ok(store) => {
             let _ = run;
+            if let Some(r) = exec::status(project) {
+                return print_report(json, &r);
+            }
             let events = store.event_count().unwrap_or(0);
-            out(
-                json,
-                serde_json::json!({"type":"status","state":"ok","events":events,"db":db.display().to_string()}),
-                &format!("no active run; events={events}"),
-            );
+            match planning::run_status(project) {
+                Some((run_id, status, goal)) => out(
+                    json,
+                    serde_json::json!({"type":"status","state":"run","run_id":run_id,"status":status,"goal":goal,"events":events}),
+                    &format!("run R{run_id}: {status} — {goal}"),
+                ),
+                None => out(
+                    json,
+                    serde_json::json!({"type":"status","state":"no_run","events":events,"db":db.display().to_string()}),
+                    &format!("no run; events={events}"),
+                ),
+            }
             EX_OK
         }
         Err(e) => {

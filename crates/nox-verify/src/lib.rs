@@ -114,8 +114,13 @@ fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
             }
             let result = run_timeout(cmd, timeout);
             let duration_ms = start.elapsed().as_millis() as u64;
-            let (code, output, timed_out, spawn_failed) = result;
-            let _ = spawn_failed;
+            let (code, mut output, timed_out, spawn_failed) = result;
+            if spawn_failed && output.trim().is_empty() {
+                output = format!(
+                    "cannot run `{}`: program not found or not executable",
+                    argv[0]
+                );
+            }
             // flaky rerun
             let base_status = classify_cmd(
                 timed_out,
@@ -204,9 +209,15 @@ fn regex_lite(hay: &str, pat: &str) -> bool {
 
 fn run_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, String, bool, bool) {
     use std::io::Read;
-    cmd.stdout(std::process::Stdio::piped())
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = match cmd.spawn() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = match nox_protocol::spawn::spawn(&mut cmd) {
         Ok(c) => c,
         Err(_) => return (None, String::new(), false, true),
     };
@@ -252,13 +263,23 @@ fn run_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, String, boo
 fn kill(pid: u32) {
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        let _ = nox_protocol::spawn::quiet_status(Command::new("taskkill").args([
+            "/PID",
+            &pid.to_string(),
+            "/T",
+            "/F",
+        ]));
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        let _ = nox_protocol::spawn::quiet_status(Command::new("kill").args([
+            "-KILL",
+            "--",
+            &format!("-{pid}"),
+        ]));
+        let _ = nox_protocol::spawn::quiet_status(
+            Command::new("kill").args(["-KILL", &pid.to_string()]),
+        );
     }
 }
 

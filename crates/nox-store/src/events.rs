@@ -59,6 +59,24 @@ impl Store {
         })
     }
 
+    /// Whether another process currently holds the writer lock (a live `nox run`).
+    pub fn writer_active(db_path: impl AsRef<Path>) -> bool {
+        let Ok(f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path_for(db_path.as_ref()))
+        else {
+            return false;
+        };
+        match f.try_lock() {
+            Ok(()) => {
+                let _ = f.unlock();
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
     /// Open read-only reader. No lock; never mutates.
     pub fn open_readonly(db_path: impl AsRef<Path>) -> Result<Store> {
         let conn = Connection::open_with_flags(
@@ -168,6 +186,16 @@ impl Store {
             .optional()?
             .flatten();
         Ok(v.unwrap_or(0) as u64)
+    }
+
+    /// Highest `run_id` in the log (0 = project-level events only / empty log).
+    pub fn max_run_id(&self) -> Result<i64> {
+        let v: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(run_id) FROM events", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(v.unwrap_or(0))
     }
 
     pub fn event_count(&self) -> Result<u64> {

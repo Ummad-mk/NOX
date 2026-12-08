@@ -4,8 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "mock-adapter"
+path = "src/bin/mock-adapter.rs"
+
 [dependencies]
 nox-core = { version = "0.1.0", path = "../nox-core" }
 nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
 nox-store = { version = "0.1.0", path = "../nox-store" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 time = { version = "0.3.55", features = ["formatting", "std"] }
+
+[dev-dependencies]
+nox-exec = { version = "0.1.0", path = "../nox-exec" }
+nox-runtime = { version = "0.1.0", path = "../nox-runtime" }

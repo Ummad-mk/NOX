@@ -1113,8 +1113,19 @@ dependencies = [
  "clap",
  "nox-protocol",
  "nox-runtime",
+ "rusqlite",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "nox-cli-agent"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nox-protocol",
+ "nox-runtime",
+ "serde_json",
 ]
 
 [[package]]
@@ -1134,6 +1145,7 @@ dependencies = [
 name = "nox-exec"
 version = "0.1.0"
 dependencies = [
+ "nox-core",
  "nox-protocol",
  "serde_json",
  "thiserror",
@@ -1148,6 +1160,7 @@ name = "nox-intel"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
+ "nox-core",
  "nox-protocol",
  "serde",
  "serde_json",
@@ -1166,9 +1179,16 @@ dependencies = [
 name = "nox-runtime"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "libc",
  "nox-core",
+ "nox-exec",
+ "nox-intel",
  "nox-protocol",
  "nox-store",
+ "nox-verify",
+ "serde",
+ "serde_json",
  "sysinfo",
 ]
 
@@ -1191,8 +1211,12 @@ name = "nox-testkit"
 version = "0.1.0"
 dependencies = [
  "nox-core",
+ "nox-exec",
  "nox-protocol",
+ "nox-runtime",
  "nox-store",
+ "serde",
+ "serde_json",
  "time",
 ]
 
@@ -1204,7 +1228,6 @@ version = "0.1.0"
 name = "nox-verify"
 version = "0.1.0"
 dependencies = [
- "nox-core",
  "nox-protocol",
  "regex",
 ]

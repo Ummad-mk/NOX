@@ -213,6 +213,8 @@ fn dummy_task() -> TaskCard {
         checks: vec![],
         difficulty: 1,
         est_context_tokens: 100,
+        subagent: None,
+        skills: vec![],
     }
 }
 
@@ -351,6 +353,8 @@ fn replay_identical_commands() {
                 EventPayload::TaskCreated {
                     card_artifact: None,
                     parent: None,
+                    card: None,
+                    group_id: None,
                 },
             );
             e.task_id = Some("T1".into());

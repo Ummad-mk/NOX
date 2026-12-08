@@ -10,11 +10,11 @@ mod snapshots;
 mod timeutil;
 
 pub use artifacts::{atomic_write, ArtifactInfo, ArtifactStore};
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, IdeSource, SUBAGENT_PROVIDERS};
 pub use error::{Result, StoreError};
 pub use events::{EventQuery, Store};
 pub use migrate::{migration_files, SCHEMA_VERSION};
-pub use projections::rebuild_projections;
+pub use projections::{rebuild_projections, AttemptRow, MergeRow, RunRow, TaskRow, TaskStatusRow};
 pub use snapshots::{latest_snapshot, save_snapshot, Snapshot, SnapshotExt};
 pub use timeutil::now_rfc3339_ms;
 

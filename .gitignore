@@ -8,4 +8,7 @@ node_modules/
 id_rsa*
 
 **/target/
+__pycache__/
+*.pyc
+.pytest_cache/
 desktop.ini

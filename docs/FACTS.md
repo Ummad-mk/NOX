@@ -128,7 +128,7 @@ Probe: scratch repos, `git 2.55.0.windows.3`, real exit codes. (Default branch `
 - `git reset --hard <commit>` inside a `.nox/worktrees` worktree (allowed there per spec §8.7/§2.12); never outside. 
 **Matches spec §1.4 F6.** 
 
-## F7 — process-tree termination: **VERIFIED on Windows**; UNVERIFIED-BY-AGENT elsewhere
+## F7 — process-tree termination: **VERIFIED on Windows and macOS**; Linux UNVERIFIED-BY-AGENT
 Probe: spawn `cmd.exe /c …` with nested `start /b ping …` children (parent + child + grandchildren); kill; verify. 
 **Windows real output** (`taskkill.exe /PID <pid> /T /F`):
 ```
@@ -141,9 +141,8 @@ SUCCESS: The process with PID 30920 (child process of PID 27148) has been termin
 ping_total_after=0  parent_alive=False
 ```
 **Windows method (verified): `taskkill /PID <pid> /T /F`.** Rust `tokio::process` + Windows Job Objects (or `taskkill` shell-out) recommended for `nox-exec`. 
-**Not verified on this host (Linux/macOS not available); intended method recorded (UNVERIFIED-BY-AGENT):** 
-- Linux: own process group `setpgid(0,0)` + `kill(-pgid, SIGKILL)`, or `prctl(PR_SET_PDEATHSIG)`, or cgroup v2; kill process-group negative PID. 
-- macOS: `setpgid` + `kill(-pgid)`, or `kqueue`/`proc` + recursive kill; no cgroups. 
+**macOS: VERIFIED (2026-12-08, Phase 3, macOS 27.2 arm64).** Method: spawn with `CommandExt::process_group(0)` (child leads its own group), kill with `kill -KILL -- -<pgid>` then `kill -KILL <pid>`. Probe `crates/nox-exec/tests/proc.rs::timeout_kills_grandchildren`: `sh -c 'sleep 30 & echo $!; sleep 30'` with a 500 ms timeout → parent and backgrounded grandchild both gone (`kill -0 <grandchild>` fails). 
+**Linux: UNVERIFIED-BY-AGENT** (no Linux host); same code path (`process_group(0)` + negative-pgid kill) is POSIX and expected to behave identically; alternatives `prctl(PR_SET_PDEATHSIG)` or cgroup v2. 
 **Resource limits per OS (F7 asks):** Windows Job Objects (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`, `…ACTIVE_PROCESS`, `…KILL_ON_JOB_CLOSE`); Linux `setrlimit`(RLIMIT_AS/RLIMIT_NPROC/RLIMIT_CPU) + cgroup v2 `memory.max`/`pids.max`, network namespaces for net-deny; macOS `setrlimit` + sandbox-exec(7); **network denial best-effort per spec; where unsupported `nox doctor` WARNs + report says "network not isolated"** (spec §2.12). 
 
 ## F8 — read free system RAM from Rust: **VERIFIED on Windows**; others recorded
@@ -170,7 +169,15 @@ Same measurement method both rows. **~7.3–7.5 GB RSS for one 7.6B Q4_K_M @4k; 
 Probe: `cargo search clipboard`. **`clipboard = "0.5.0"`.** Not testable on this **Windows-only** host; headless-Linux (no X11/Wayland) reliability not proven. 
 **Safe default per spec §1.4 F10: write the manual-paste prompt FILE only; clipboard is best-effort convenience; never require it.** (Phase 3 `nox plan` prints path + instruction; no clipboard dependency in `nox-core`.) 
 
+## F11 — macOS: concurrent spawns leak pipes into children: **VERIFIED (Phase 4a.4)**
+macOS has no `pipe2`, so Rust std creates a child's stdio pipes with `pipe()` and sets `FD_CLOEXEC` afterwards. A process spawned by another thread in that window inherits the pipe ends. Observed in the parallel run: a mock adapter inherited the write end of `git worktree add`'s stdout, so that `git` call (`Command::output`, reads to EOF) blocked until the ~1.5 s adapter exited — the 4th of 4 parallel attempts started late in ~1 of 10 runs; 0 of 15 after the fix.
+**Rule:** every child process is spawned through `nox_protocol::spawn::{spawn, output}` (one process-wide lock around `Command::spawn`); pipe-less helpers (`kill`) use `quiet_status`.
+
 ---
+
+## F13 — OpenCode through `nox-cli-agent`: **VERIFIED protocol path; success path BLOCKED (credentials)**
+- 2026-12-08, OpenCode 2.2.5 (Homebrew, macOS). `nox-cli-agent --profile opencode` ran `opencode run --format json --auto "<prompt>"` in a scratch repo and answered the JSON-RPC exchange: `initialize` → capabilities; `run_task` → one `progress` notification (`error: This API key has expired…`) and JSON-RPC error `-32006` (`AGENT_ENV`), which NOX classifies as ENV / `needs_human`.
+- Observed OpenCode events on this host: `step_start`, `error` (`error.type = provider.auth`, `error.message`). `text` / `tool_use` / `step_finish` are parsed but not yet observed live (see OPEN_QUESTIONS).
 
 ## Failure corpus (Phase 0 deliverable)
 **Real tool outputs, not hand-written.** `scripts/gen_corpus.sh` (git-bash) regenerates. `tests/corpus/<lang>/<name>.txt` + `<name>.expected.json` (`{"class":…}`). 
@@ -184,3 +191,5 @@ Probe: `cargo search clipboard`. **`clipboard = "0.5.0"`.** Not testable on this
 - `scripts/check_deps.sh`: rejects `tokio|reqwest|ureq|rusqlite|tracing-subscriber` in `nox-core`; `std::fs|std::process|std::net|SystemTime|Instant::now|rand::` in `nox-core/src`; per-crate upward-dep rejection per §1.6. Tested by bad fixtures. 
 - `spikes/` `f2-fts5`, `f5-tree-sitter`, `f8-free-ram`, `scripts/gen_corpus.sh`. 
 - **`cargo add`/`cargo search` used for versions (no version written from memory); `Cargo.lock` will be committed.** 
+- **F12 (macOS, observed 4a.6):** right after a `nox run` dies via `std::process::exit` while worker threads are spawning children, an immediate restart can briefly (< 50 ms; `lsof` already shows no holder) find the `nox.db.lock` flock still held. `exec::open_writer` therefore retries for up to 2 s before reporting `STORE_LOCKED`.
+- **F12 (macOS, observed 4a.6):** right after a `nox run` dies via `std::process::exit` while worker threads are spawning children, an immediate restart can briefly (< 50 ms; `lsof` already shows no holder) find the `nox.db.lock` flock still held. `exec::open_writer` therefore retries for up to 2 s before reporting `STORE_LOCKED`.

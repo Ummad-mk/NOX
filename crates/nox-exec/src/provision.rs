@@ -1,10 +1,17 @@
 //! Provisioning (NOX spec Phase 3 req5): integration branch + worktree + stubs/tests + scaffold conflict.
 //! `nox/R<run>/integration`; `.nox/worktrees/_integration`; commit `nox: scaffold stubs and tests`.
 //! No overwriting; `SCAFFOLD_CONFLICT`; user's branch + working tree untouched; idempotent re-entry.
+//!
+//! Two steps so the runtime can record a durable event between them:
+//! [`provision_branch`] → `IntegrationProvisioned`, then [`commit_scaffold`] → `StubsCommitted`.
+//! Each step checks for existing branch/worktree/commit first, so re-running after a crash never duplicates.
 
 use crate::git::{self, GitError};
 use nox_protocol::Design;
 use std::path::{Path, PathBuf};
+
+pub const SCAFFOLD_COMMIT_MESSAGE: &str = "nox: scaffold stubs and tests";
+pub const NOX_AUTHOR: &str = "NOX <nox@localhost>";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProvisionError {
@@ -18,6 +25,32 @@ pub enum ProvisionError {
     Io(#[from] std::io::Error),
 }
 
+impl ProvisionError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            ProvisionError::Git(_) => "GIT_ERROR",
+            ProvisionError::ScaffoldConflict(_) => "SCAFFOLD_CONFLICT",
+            ProvisionError::NotGitRepo => "NOT_GIT_REPO",
+            ProvisionError::Io(_) => "IO",
+        }
+    }
+}
+
+/// Result of [`provision_branch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrationBranch {
+    pub branch: String,
+    pub worktree: PathBuf,
+    pub base_commit: String,
+}
+
+/// Result of [`commit_scaffold`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScaffoldCommit {
+    pub commit: String,
+    pub files: Vec<String>,
+}
+
 pub struct Provisioned {
     pub branch: String,
     pub worktree: PathBuf,
@@ -26,27 +59,19 @@ pub struct Provisioned {
     pub files: Vec<String>,
 }
 
-pub fn provision_integration(
-    project_root: &Path,
-    run_id: i64,
-    base_ref: &str,
-    design: &Design,
-) -> Result<Provisioned, ProvisionError> {
-    // project is a git repo; user's current branch/working tree not required clean; never touched
-    git::run(project_root, &["rev-parse", "--is-inside-work-tree"])
-        .map_err(|_| ProvisionError::NotGitRepo)?;
-    let base_commit = git::rev_parse(project_root, base_ref)?;
+pub fn integration_branch_name(run_id: i64) -> String {
+    format!("nox/R{run_id}/integration")
+}
 
-    let branch = format!("nox/R{run_id}/integration");
-    let worktree = project_root
+pub fn integration_worktree_path(project_root: &Path) -> PathBuf {
+    project_root
         .join(".nox")
         .join("worktrees")
-        .join("_integration");
-    let nox_worktrees = project_root.join(".nox").join("worktrees");
-    std::fs::create_dir_all(&nox_worktrees)?;
+        .join("_integration")
+}
 
-    // scaffold conflict check (no overwriting): files to write that already exist w/ different content
-    let mut conflicts = Vec::new();
+/// Files the scaffold writes, in order: stubs, test files, then `docs/CONVENTIONS.md` only if `layout` lists it.
+pub fn scaffold_files(design: &Design) -> Vec<(String, String)> {
     let mut planned: Vec<(String, String)> = Vec::new();
     for s in &design.stubs {
         planned.push((s.path.clone(), s.content.clone()));
@@ -57,71 +82,176 @@ pub fn provision_integration(
     if design.layout.iter().any(|p| p == "docs/CONVENTIONS.md") {
         planned.push(("docs/CONVENTIONS.md".into(), render_conventions(design)));
     }
-    for (rel, content) in &planned {
-        let existing_in_project = project_root.join(rel);
-        let existing_in_wt = worktree.join(rel);
-        for p in [existing_in_project, existing_in_wt] {
-            if p.exists() {
-                let cur = std::fs::read_to_string(&p).unwrap_or_default();
-                if cur != *content {
-                    conflicts.push(rel.clone());
-                }
-            }
+    planned
+}
+
+/// Paths that already exist (in the user's project or at the integration base) with different content.
+pub fn scaffold_conflicts(
+    project_root: &Path,
+    worktree: Option<&Path>,
+    design: &Design,
+) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    for (rel, content) in scaffold_files(design) {
+        let mut candidates = vec![project_root.join(&rel)];
+        if let Some(wt) = worktree {
+            candidates.push(wt.join(&rel));
+        }
+        let differs = candidates.iter().any(|p| {
+            p.exists()
+                && std::fs::read_to_string(p)
+                    .map(|c| c != content)
+                    .unwrap_or(true)
+        });
+        if differs {
+            conflicts.push(rel);
         }
     }
+    conflicts
+}
+
+/// Step 1: branch `nox/R<run>/integration` at `base_ref` + worktree `.nox/worktrees/_integration`.
+/// Reuses an existing branch/worktree (resumable). Never touches the user's branch or working tree.
+pub fn provision_branch(
+    project_root: &Path,
+    run_id: i64,
+    base_ref: &str,
+) -> Result<IntegrationBranch, ProvisionError> {
+    let inside = git::run(project_root, &["rev-parse", "--is-inside-work-tree"])
+        .map(|o| o.ok())
+        .unwrap_or(false);
+    if !inside {
+        return Err(ProvisionError::NotGitRepo);
+    }
+    let branch = integration_branch_name(run_id);
+    let worktree = integration_worktree_path(project_root);
+    std::fs::create_dir_all(worktree.parent().expect("worktree has parent"))?;
+
+    let branch_ref = format!("refs/heads/{branch}");
+    let branch_exists = git::run(
+        project_root,
+        &["rev-parse", "--verify", "--quiet", &branch_ref],
+    )
+    .map(|o| o.ok())
+    .unwrap_or(false);
+    let base_commit = if branch_exists {
+        let subject = git::run(project_root, &["log", "-1", "--format=%s", &branch_ref])
+            .map(|o| o.stdout.trim().to_string())
+            .unwrap_or_default();
+        if subject == SCAFFOLD_COMMIT_MESSAGE {
+            git::rev_parse(project_root, &format!("{branch_ref}^"))?
+        } else {
+            git::rev_parse(project_root, &branch_ref)?
+        }
+    } else {
+        git::rev_parse(project_root, base_ref)?
+    };
+
+    ensure_integration_checkout(project_root, &worktree, &branch, Some(&base_commit))?;
+    Ok(IntegrationBranch {
+        branch,
+        worktree,
+        base_commit,
+    })
+}
+
+/// Step 2: write `design.stubs` + `design.test_files` (+ conventions) into the integration worktree and
+/// commit `nox: scaffold stubs and tests`. If that commit already exists at the worktree HEAD, returns it.
+pub fn commit_scaffold(
+    project_root: &Path,
+    worktree: &Path,
+    design: &Design,
+) -> Result<ScaffoldCommit, ProvisionError> {
+    let planned = scaffold_files(design);
+    let files: Vec<String> = planned.iter().map(|(p, _)| p.clone()).collect();
+
+    let head_subject = git::run(worktree, &["log", "-1", "--format=%s"])
+        .map(|o| o.stdout.trim().to_string())
+        .unwrap_or_default();
+    if head_subject == SCAFFOLD_COMMIT_MESSAGE {
+        return Ok(ScaffoldCommit {
+            commit: git::rev_parse(worktree, "HEAD")?,
+            files,
+        });
+    }
+
+    let conflicts = scaffold_conflicts(project_root, Some(worktree), design);
     if !conflicts.is_empty() {
         return Err(ProvisionError::ScaffoldConflict(conflicts));
     }
-
-    // idempotent: check existing branch/worktree before creating
-    let branch_exists = git::run(project_root, &["rev-parse", "--verify", &branch])
-        .map(|o| o.ok())
-        .unwrap_or(false);
-    if worktree.exists() && branch_exists {
-        // resumable re-entry: reuse; still ensure scaffold + commit
-    } else if !worktree.exists() {
-        if branch_exists {
-            git::worktree_add(project_root, &worktree, &branch, false, "")?;
-        } else {
-            git::worktree_add(project_root, &worktree, &branch, true, &base_commit)?;
-        }
-    }
-
-    // write scaffold files
-    let mut files = Vec::new();
     for (rel, content) in &planned {
         let dest = worktree.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // nox-store atomic write would go here; write + rename
         let tmp = dest.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&tmp, content)?;
         std::fs::rename(&tmp, &dest).or_else(|_| {
             std::fs::remove_file(&dest).ok();
             std::fs::rename(&tmp, &dest)
         })?;
-        files.push(rel.clone());
     }
+    let commit = git::commit_all(worktree, SCAFFOLD_COMMIT_MESSAGE, Some(NOX_AUTHOR))?;
+    Ok(ScaffoldCommit { commit, files })
+}
 
-    // commit `nox: scaffold stubs and tests`
-    let commit = match git::commit_all(
-        &worktree,
-        "nox: scaffold stubs and tests",
-        Some("NOX <nox@localhost>"),
-    ) {
-        Ok(c) => c,
-        Err(GitError::NonZero { .. }) => git::rev_parse(&worktree, "HEAD")?, // nothing to commit; already scaffolded
-        Err(e) => return Err(e.into()),
+/// Both steps in one call (used where no event needs to be recorded in between).
+/// Put the shared integration worktree on `branch` (every run has its own integration branch, so
+/// a later run, or resuming an earlier one, must switch it). A missing branch is created at
+/// `create_at`. The worktree only ever holds NOX commits, so switching discards nothing.
+pub fn ensure_integration_checkout(
+    project_root: &Path,
+    worktree: &Path,
+    branch: &str,
+    create_at: Option<&str>,
+) -> Result<(), ProvisionError> {
+    let exists = git::branch_exists(project_root, branch);
+    if !worktree.join(".git").exists() {
+        // stale registration (directory deleted) must not block re-adding
+        git::worktree_prune(project_root)?;
+        match create_at {
+            Some(base) if !exists => git::worktree_add(project_root, worktree, branch, true, base)?,
+            _ => git::worktree_add(project_root, worktree, branch, false, "")?,
+        };
+        return Ok(());
+    }
+    let current = git::run(worktree, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    if current.stdout.trim() == branch {
+        return Ok(());
+    }
+    let out = match create_at {
+        Some(base) if !exists => git::run(worktree, &["checkout", "-q", "-f", "-b", branch, base])?,
+        _ => git::run(worktree, &["checkout", "-q", "-f", branch])?,
     };
+    if !out.ok() {
+        return Err(ProvisionError::Git(git::GitError::NonZero {
+            cmd: format!("git checkout {branch}"),
+            exit_code: out.exit_code,
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }));
+    }
+    Ok(())
+}
 
-    let _ = nox_worktrees;
+pub fn provision_integration(
+    project_root: &Path,
+    run_id: i64,
+    base_ref: &str,
+    design: &Design,
+) -> Result<Provisioned, ProvisionError> {
+    let conflicts = scaffold_conflicts(project_root, None, design);
+    if !conflicts.is_empty() {
+        return Err(ProvisionError::ScaffoldConflict(conflicts));
+    }
+    let b = provision_branch(project_root, run_id, base_ref)?;
+    let c = commit_scaffold(project_root, &b.worktree, design)?;
     Ok(Provisioned {
-        branch,
-        worktree,
-        base_commit,
-        commit,
-        files,
+        branch: b.branch,
+        worktree: b.worktree,
+        base_commit: b.base_commit,
+        commit: c.commit,
+        files: c.files,
     })
 }
 

@@ -18,6 +18,19 @@ pub struct State {
     pub merges_since_checkpoint: u32,
     pub attempts_run: u32,
     pub paused: bool,
+    /// merges since the last green checkpoint, in order (bisect + reset input, spec 8.7/8.8)
+    #[serde(default)]
+    pub merged: Vec<MergeRecord>,
+}
+
+/// One `MergeSucceeded` since the last green checkpoint.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MergeRecord {
+    pub task_id: String,
+    pub attempt: u32,
+    pub branch: String,
+    pub old_head: String,
+    pub new_head: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +41,12 @@ pub struct RunState {
     pub plan_version: u32,
     pub replans_used: u32,
     pub dynamic_cap: u32,
+    /// `DesignRequested` events seen (request ids `R<run>-design-<n>`)
+    #[serde(default)]
+    pub design_requests: u32,
+    /// `PlanRequested` events seen (request ids `R<run>-decompose-<n>`)
+    #[serde(default)]
+    pub plan_requests: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +73,30 @@ pub struct TaskState {
     pub group_id: String,
     pub seq: u64,
     pub in_flight: Option<AttemptState>,
+    /// locks held since `LockAcquired` (released at enqueue or terminal outcome)
+    #[serde(default)]
+    pub locks_held: Vec<String>,
+    /// resources granted at dispatch (`GrantIssued`), released with the locks
+    #[serde(default)]
+    pub granted: bool,
+    /// RAM the grant reserved (`GrantIssued.resources.ram_mb`)
+    #[serde(default)]
+    pub granted_ram_mb: u64,
+    /// seq of the `GrantIssued` (compared with the last resource sample)
+    #[serde(default)]
+    pub grant_seq: u64,
+    /// consecutive INFRA failures (free restarts; capped to avoid livelock)
+    #[serde(default)]
+    pub infra_failures: u32,
+    /// hard `depends_on` edges added after repeated merge conflicts (spec 8.6 conflict policy)
+    #[serde(default)]
+    pub hard_edges: u32,
+    /// failures per class name (ladder input: second INTEGRATION_FAILURE, second TIMEOUT, ...)
+    #[serde(default)]
+    pub class_counts: BTreeMap<String, u32>,
+    /// the last classified failure (class name, evidence excerpt), shown to the next attempt
+    #[serde(default)]
+    pub last_failure: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,6 +127,9 @@ pub struct MergeItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResourceSnapshot {
     pub free_ram_mb: u64,
+    /// seq of the `ResourceSample` that set `free_ram_mb`
+    #[serde(default)]
+    pub sample_seq: u64,
     pub cpu_load_pct: Option<f32>,
     pub endpoints: BTreeMap<String, EndpointSnapshot>,
 }
@@ -127,6 +173,41 @@ pub struct CoreConfig {
     pub reroute_after_ticks: u32,
     pub starvation_ticks: u32,
     pub has_stronger_model: bool,
+    /// parallel slots per executor/model endpoint (spec 8.3 `endpoint_slot`); absent → 1
+    #[serde(default)]
+    pub endpoint_slots: BTreeMap<String, u32>,
+    /// consecutive INFRA failures of one task before `needs_human`
+    #[serde(default = "d_infra_limit")]
+    pub max_infra_failures: u32,
+    /// resource profile per endpoint (spec 8.3); absent → cloud (no RAM cost)
+    #[serde(default)]
+    pub endpoints: BTreeMap<String, EndpointCfg>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointKind {
+    Local,
+    #[default]
+    Cloud,
+}
+
+/// Resource profile of one endpoint (backend).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointCfg {
+    pub kind: EndpointKind,
+    /// total context of the model server (divided among its slots)
+    #[serde(default)]
+    pub context_window_tokens: u64,
+    #[serde(default)]
+    pub ram_per_1k_ctx_mb: u64,
+    /// weights loaded once per endpoint
+    #[serde(default)]
+    pub ram_base_mb: u64,
+}
+
+fn d_infra_limit() -> u32 {
+    3
 }
 
 impl Default for CoreConfig {
@@ -152,6 +233,9 @@ impl Default for CoreConfig {
             reroute_after_ticks: 10,
             starvation_ticks: 20,
             has_stronger_model: false,
+            endpoint_slots: BTreeMap::new(),
+            max_infra_failures: 3,
+            endpoints: BTreeMap::new(),
         }
     }
 }
@@ -166,6 +250,8 @@ impl State {
                 plan_version: 0,
                 replans_used: 0,
                 dynamic_cap: 1,
+                design_requests: 0,
+                plan_requests: 0,
             },
             tasks: BTreeMap::new(),
             integration_head: String::new(),
@@ -177,6 +263,7 @@ impl State {
             merges_since_checkpoint: 0,
             attempts_run: 0,
             paused: false,
+            merged: vec![],
         }
     }
 }
@@ -212,10 +299,56 @@ impl TaskState {
             group_id: String::new(),
             seq: 0,
             in_flight: None,
+            locks_held: vec![],
+            granted: false,
+            granted_ram_mb: 0,
+            grant_seq: 0,
+            infra_failures: 0,
+            hard_edges: 0,
+            class_counts: BTreeMap::new(),
+            last_failure: None,
         }
     }
+
+    /// Build from a plan card (`TaskCreated.card`).
+    pub fn from_card(card: &TaskCard, group_id: &str, seq: u64) -> TaskState {
+        let mut t = TaskState::new(
+            &card.id,
+            card.kind,
+            &card.component,
+            card.difficulty.clamp(1, 5),
+            card.depends_on.clone(),
+        );
+        t.conflicts_with = card.conflicts_with.clone();
+        t.files_write = card.files_write.clone();
+        t.files_read = card.files_read.clone();
+        t.locks = card.locks.clone();
+        t.contracts = card.contracts.clone();
+        t.group_id = group_id.to_string();
+        t.seq = seq;
+        t
+    }
+
+    /// Statuses that form the active set `A` (spec 8.2).
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status,
+            TaskStatus::Running
+                | TaskStatus::Verifying
+                | TaskStatus::Verified
+                | TaskStatus::Queued
+                | TaskStatus::Merging
+        )
+    }
+
     pub fn ready(&self, tasks: &BTreeMap<String, TaskState>) -> bool {
-        self.status == TaskStatus::Ready
+        (self.status == TaskStatus::Ready
+            && self.depends_on.iter().all(|d| {
+                tasks
+                    .get(d)
+                    .map(|t| t.status == TaskStatus::Done)
+                    .unwrap_or(false)
+            }))
             || (self.status == TaskStatus::Pending
                 && self.depends_on.iter().all(|d| {
                     tasks

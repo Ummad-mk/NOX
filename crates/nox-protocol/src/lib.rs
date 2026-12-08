@@ -444,6 +444,12 @@ pub struct TaskCard {
     pub checks: Vec<Check>,
     pub difficulty: u8, // 1..=5
     pub est_context_tokens: u64,
+    /// agent for this task, an id from the catalog given to the planner; absent → NOX picks
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    /// extra skills for this task (catalog ids), on top of the agent's own
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -506,6 +512,9 @@ pub enum EventPayload {
         request_id: ids::RequestId,
         prompt_artifact: Option<ids::Hash>,
         planner_kind: PlannerKind,
+        /// prompt template version, e.g. `planner_design_v1`
+        #[serde(default)]
+        prompt_version: Option<String>,
     },
     DesignReceived {
         request_id: ids::RequestId,
@@ -534,6 +543,9 @@ pub enum EventPayload {
         request_id: ids::RequestId,
         prompt_artifact: Option<ids::Hash>,
         planner_kind: PlannerKind,
+        /// prompt template version, e.g. `planner_decompose_v1`
+        #[serde(default)]
+        prompt_version: Option<String>,
     },
     PlanReceived {
         request_id: ids::RequestId,
@@ -549,6 +561,11 @@ pub enum EventPayload {
     TaskCreated {
         card_artifact: Option<ids::Hash>,
         parent: Option<ids::TaskId>,
+        /// the card itself, so the pure reducer knows deps/writes/locks without artifact I/O
+        #[serde(default)]
+        card: Option<Box<TaskCard>>,
+        #[serde(default)]
+        group_id: Option<String>,
     },
     TaskReady {
         reason: Option<String>,
@@ -1067,12 +1084,48 @@ pub struct JsonRpcError {
 }
 
 /// JSON-RPC error codes (NOX spec 2.10).
+/// Child-process spawning shared by every crate that starts processes.
+pub mod spawn {
+    use std::process::{Child, Command, Output, Stdio};
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    /// macOS has no `pipe2`: std creates a child's pipes and only then marks them close-on-exec, so
+    /// a process spawned by another thread in between inherits them. A long-lived adapter holding
+    /// the write end of `git`'s stdout makes that `git` call block until the adapter exits. Every
+    /// spawn in the process goes through this lock so no pipe is ever inheritable during a spawn.
+    pub fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.spawn()
+    }
+
+    /// `Command::output` through [`spawn`] (stdin null, stdout/stderr captured).
+    pub fn output(cmd: &mut Command) -> std::io::Result<Output> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        spawn(cmd)?.wait_with_output()
+    }
+
+    /// Fire-and-wait without pipes (e.g. `kill`): nothing to inherit, so no lock needed.
+    pub fn quiet_status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    }
+}
+
 pub mod rpc_error {
     pub const MODEL_UNREACHABLE: i64 = -32001;
     pub const RATE_LIMITED: i64 = -32002;
     pub const WORKDIR_INVALID: i64 = -32003;
     pub const UNSUPPORTED_EDIT_FORMAT: i64 = -32004;
     pub const INTERNAL_ADAPTER_ERROR: i64 = -32005;
+    /// the agent behind the adapter cannot work here and will not recover by itself
+    /// (binary missing, credentials expired, quota or credits exhausted) → ENV
+    pub const AGENT_ENV: i64 = -32006;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
