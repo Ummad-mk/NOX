@@ -21,6 +21,17 @@ pub struct BackendSpec {
     pub timeout_s: u64,
     /// accepted task kinds (snake_case); empty → all
     pub kinds: Vec<String>,
+    /// worktree directory for skills; empty → skills go into the prompt
+    pub skills_dir: String,
+    /// resource profile for the scheduler's ledger
+    pub resources: nox_core::state::EndpointCfg,
+}
+
+fn default_skills_dir(profile: &str) -> String {
+    match profile {
+        "opencode" => ".opencode/skills".into(),
+        _ => String::new(),
+    }
 }
 
 /// `nox-cli-agent` next to the running binary, else `$NOX_CLI_AGENT`, else from `PATH`.
@@ -72,6 +83,8 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
         };
         return vec![BackendSpec {
             id: "default".into(),
+            skills_dir: default_skills_dir(&profile),
+            resources: Default::default(),
             profile,
             argv,
             env_allow: profile_env(&cfg.executor.adapter),
@@ -112,6 +125,20 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
                     b.timeout_s
                 },
                 kinds: b.kinds.clone(),
+                skills_dir: b
+                    .skills_dir
+                    .clone()
+                    .unwrap_or_else(|| default_skills_dir(&b.profile)),
+                resources: nox_core::state::EndpointCfg {
+                    kind: if b.kind == "local" {
+                        nox_core::state::EndpointKind::Local
+                    } else {
+                        nox_core::state::EndpointKind::Cloud
+                    },
+                    context_window_tokens: b.context_window_tokens,
+                    ram_per_1k_ctx_mb: b.ram_per_1k_ctx_mb,
+                    ram_base_mb: b.ram_base_mb,
+                },
             }
         })
         .collect()

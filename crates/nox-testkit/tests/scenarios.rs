@@ -20,7 +20,7 @@ fn child_runner() {
     };
     let code = nox_runtime::exec::run(
         std::path::Path::new(&dir),
-        &nox_runtime::exec::RunOpts { max_parallel: None },
+        &nox_runtime::exec::RunOpts::default(),
         false,
         &mut |l| println!("{}", l.json),
     );
@@ -431,7 +431,7 @@ fn invariant_checker_catches_tampered_logs() {
     let (code, lines) = p.run(None);
     assert_eq!(code, 0, "{lines:#?}");
     let ev = events(&p, run);
-    let mut initial = nox_core::State::new(run);
+    let mut initial = nox_runtime::exec::initial_state(&p.dir, run);
     initial.config.read_write_overlap_serialize = true;
     let check = |ev: &[Event]| -> Vec<&'static str> {
         nox_core::invariants::check(&initial, ev)
@@ -477,4 +477,50 @@ fn invariant_checker_catches_tampered_logs() {
         }
     }
     assert!(check(&t).contains(&"I1"), "{:?}", check(&t));
+}
+
+#[test]
+fn a_second_run_in_a_project_merges_on_its_own_integration_branch() {
+    let p = project("tworuns", &[]);
+    p.config(1, "");
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])], "T2": [writes(0, &[("b.txt", "b")])]}));
+    let r1 = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    assert_eq!(p.run(None).0, 0);
+    // a different second: run 2's merge commit cannot coincide with run 1's
+    std::thread::sleep(Duration::from_millis(1100));
+    let r2 = p.seed(vec![task("T2", &["b.txt"], &[])]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert_eq!(p.show(r2, "b.txt").as_deref(), Some("b"));
+    assert_eq!(p.show(r2, "a.txt"), None);
+    assert_eq!(p.show(r1, "a.txt").as_deref(), Some("a"));
+}
+
+#[test]
+fn a_diverged_integration_branch_stops_the_run() {
+    let p = project("diverged", &[]);
+    p.config(1, "");
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    p.seed(vec![task("T1", &["a.txt"], &[])]);
+    let wt = p.dir.join(".nox/worktrees/_integration");
+    git(
+        &wt,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "-m",
+            "rewritten outside NOX",
+        ],
+    );
+    let started = Instant::now();
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 4, "{lines:#?}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(
+        of_type(&lines, "integration_diverged", "").len(),
+        1,
+        "{lines:#?}"
+    );
 }

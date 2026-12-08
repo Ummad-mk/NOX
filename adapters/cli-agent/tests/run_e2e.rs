@@ -51,6 +51,8 @@ fn card(id: &str, kind: TaskKind, file: &str) -> TaskCard {
         }],
         difficulty: 2,
         est_context_tokens: 500,
+        subagent: None,
+        skills: vec![],
     }
 }
 
@@ -78,12 +80,20 @@ fn mixed_pool_with_subagent_charters_merges_everything() {
     std::fs::create_dir_all(&agents).unwrap();
     std::fs::write(
         agents.join("modular-coder.md"),
-        "---\ndescription: Writes small modules\nmode: subagent\ncolor: \"#00ff00\"\npermissions:\n  edit: allow\n---\n\nYou are MODULAR-CODER-CHARTER.\n",
+        "---\ndescription: Writes small modules\nmode: subagent\ncolor: \"#00ff00\"\npermissions:\n  edit: allow\n---\n\nYou are MODULAR-CODER-CHARTER.\n- Skills: clean-code\n",
     )
     .unwrap();
+    let skill = root.join("x-agents/skills/clean-code");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: clean-code\ndescription: Keep functions small\n---\nCLEAN-CODE-BODY\n",
+    )
+    .unwrap();
+    std::fs::write(skill.join("references/naming.md"), "names\n").unwrap();
     std::fs::write(
         agents.join("doc-writer.md"),
-        "---\ndescription: Writes docs\nmode: subagent\n---\nYou are DOC-WRITER-CHARTER.\n",
+        "---\ndescription: Writes docs\nmode: subagent\nskills: [clean-code]\n---\nYou are DOC-WRITER-CHARTER.\n",
     )
     .unwrap();
 
@@ -94,7 +104,7 @@ fn mixed_pool_with_subagent_charters_merges_everything() {
         &format!(
             r#"for a; do prompt="$a"; done
 agent=""; prev=""; for a; do [ "$prev" = "--agent" ] && agent="$a"; prev="$a"; done
-{{ echo "opencode agent=$agent"; cat ".opencode/agent/$agent.md"; echo "prompt=$prompt"; }} >> {log}
+{{ echo "opencode agent=$agent"; cat ".opencode/agent/$agent.md"; ls .opencode/skills/*/SKILL.md .opencode/skills/*/references/*; echo "prompt=$prompt"; }} >> {log}
 mkdir -p .opencode/node_modules && touch .opencode/node_modules/x
 {PICK_FILE}
 echo '{{"type":"text","part":{{"text":"done"}}}}'
@@ -169,7 +179,7 @@ kinds = ["docs"]
     let mut lines = vec![];
     let code = nox_runtime::exec::run(
         &dir,
-        &nox_runtime::exec::RunOpts { max_parallel: None },
+        &nox_runtime::exec::RunOpts::default(),
         false,
         &mut |l| lines.push(l.json.clone()),
     );
@@ -212,16 +222,29 @@ kinds = ["docs"]
             && log_text.contains("description: Writes small modules")
     );
     assert!(!log_text.contains("color:") && !log_text.contains("permissions:"));
+    // OpenCode: skills installed in the worktree, only named in the prompt
+    assert_eq!(
+        log_text
+            .matches(".opencode/skills/clean-code/SKILL.md")
+            .count(),
+        2,
+        "{log_text}"
+    );
+    assert!(log_text.contains(".opencode/skills/clean-code/references/naming.md"));
+    let oc_prompt =
+        std::fs::read_to_string(dir.join(format!(".nox/prompts/R{run_id}-T1-a1.md"))).unwrap();
+    assert!(
+        oc_prompt.contains("Installed for this task in `.opencode/skills/`"),
+        "{oc_prompt}"
+    );
+    assert!(!oc_prompt.contains("CLEAN-CODE-BODY"));
     // Grok Build: charter prepended to the prompt
     assert!(log_text.contains("grok args=--prompt"), "{log_text}");
-    let grok_prompt = log_text
-        .split("grok args=")
-        .nth(1)
-        .unwrap()
-        .split("opencode agent=")
-        .next()
-        .unwrap();
+    let grok_prompt =
+        std::fs::read_to_string(dir.join(format!(".nox/prompts/R{run_id}-D1-a1.md"))).unwrap();
     assert!(grok_prompt.contains("DOC-WRITER-CHARTER"), "{grok_prompt}");
+    // Grok Build: no skills directory, so the skill goes into the prompt
+    assert!(grok_prompt.contains("### clean-code") && grok_prompt.contains("CLEAN-CODE-BODY"));
     assert!(!grok_prompt.contains("MODULAR-CODER-CHARTER"));
 
     let backends: Vec<(String, String)> = nox_runtime::exec::tasks(&dir)

@@ -22,7 +22,7 @@ fn child_runner() {
     let resume = std::env::var("NOX_TEST_CHILD_RESUME").is_ok();
     let code = nox_runtime::exec::run(
         std::path::Path::new(&dir),
-        &nox_runtime::exec::RunOpts { max_parallel: None },
+        &nox_runtime::exec::RunOpts::default(),
         resume,
         &mut |l| println!("{}", l.json),
     );

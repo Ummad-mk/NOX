@@ -10,6 +10,7 @@ pub mod design;
 pub mod globs;
 pub mod invariants;
 pub mod ladder;
+pub mod ledger;
 pub mod merge;
 pub mod plan;
 pub mod render;

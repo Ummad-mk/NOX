@@ -177,6 +177,7 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
     let active: Vec<&TaskState> = state.tasks.values().filter(|t| t.is_active()).collect();
     let mut granted: Vec<&TaskState> = Vec::new();
     let mut granted_slots: BTreeMap<String, u32> = BTreeMap::new();
+    let mut granted_ram: u64 = 0;
     let mut cmds = Vec::new();
 
     for t in ready {
@@ -219,7 +220,12 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
         }
         let used = slots_in_use(state, &model) + granted_slots.get(&model).copied().unwrap_or(0);
         let slot_ok = used < slots_for(state, &model);
-        let ram_ok = state.resource_snapshot.free_ram_mb >= cfg.min_free_ram_mb;
+        let need = crate::ledger::grant_ram(
+            state,
+            &model,
+            granted_slots.get(&model).copied().unwrap_or(0) as usize,
+        );
+        let ram_ok = crate::ledger::ram_fits(state, granted_ram, need);
         let locks_ok = t.locks.iter().all(|l| {
             !state
                 .tasks
@@ -237,6 +243,7 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
             continue;
         }
         *granted_slots.entry(model.clone()).or_default() += 1;
+        granted_ram += need;
         granted.push(t);
         if memo.head_reservation.as_deref() == Some(&t.id) {
             memo.head_reservation = None;
@@ -248,7 +255,7 @@ pub fn tick_with(state: &State, _now: &Timestamp, memo: &mut SchedMemo) -> Vec<C
             grants: serde_json::json!({
                 "endpoint": model,
                 "endpoint_slot": 1,
-                "ram_mb": 0,
+                "ram_mb": need,
                 "locks": t.locks,
             }),
         });

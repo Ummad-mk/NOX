@@ -45,10 +45,15 @@ pub fn install_interrupt_handler() {
     }
 }
 
+/// How long NOX waits for RAM (idle run, or a check set) before giving up.
+const RAM_WAIT_S: u64 = 60;
+
 #[derive(Clone, Debug, Default)]
 pub struct RunOpts {
     /// overrides `parallel.max_parallel_agents` for this invocation
     pub max_parallel: Option<u32>,
+    /// overrides `[subagents] provider` for this invocation
+    pub subagents: Option<String>,
 }
 
 /// The reducer's view of `nox.toml` (+ backend slots as endpoint slots).
@@ -76,6 +81,10 @@ pub fn core_config(cfg: &Config, backends: &[BackendSpec]) -> CoreConfig {
         reroute_after_ticks: cfg.parallel.reroute_after_ticks,
         starvation_ticks: cfg.parallel.starvation_ticks,
         endpoint_slots: backends.iter().map(|b| (b.id.clone(), b.slots)).collect(),
+        endpoints: backends
+            .iter()
+            .map(|b| (b.id.clone(), b.resources.clone()))
+            .collect(),
         ..CoreConfig::default()
     }
 }
@@ -184,7 +193,7 @@ struct Engine<'o> {
     artifacts: ArtifactStore,
     cfg: Config,
     backends: Vec<BackendSpec>,
-    charters: Vec<(nox_protocol::TaskKind, crate::subagents::Charter)>,
+    subagents: crate::subagents::Resolved,
     run_id: i64,
     state: State,
     cards: BTreeMap<String, TaskCard>,
@@ -956,7 +965,12 @@ impl Engine<'_> {
         else {
             return;
         };
-        if self.merging.contains(task_id) {
+        if self.merging.contains(task_id)
+            || matches!(
+                self.state.run.status,
+                RunStatus::Failed | RunStatus::Aborted
+            )
+        {
             return;
         }
         let checks = self
@@ -1011,28 +1025,18 @@ impl Engine<'_> {
                 evidence.trim()
             )
         });
-        let charter = self
-            .charters
-            .iter()
-            .find(|(k, _)| *k == card.kind)
-            .map(|(_, c)| c.clone());
-        let (setup_files, env, prompt_charter) = match &charter {
-            Some(c) if backend.profile == "opencode" => (
-                vec![(
-                    format!(
-                        "{}/{}.md",
-                        crate::subagents::OPENCODE_AGENT_DIR,
-                        c.opencode_agent_name()
-                    ),
-                    c.opencode_agent_file(),
-                )],
-                vec![("NOX_SUBAGENT".to_string(), c.opencode_agent_name())],
-                None,
-            ),
-            Some(c) => (vec![], vec![], Some(c.body.clone())),
-            None => (vec![], vec![], None),
-        };
-        let text = prompt::render_task_prompt(&card, prompt_charter.as_deref(), context.as_deref());
+        let inst = crate::subagents::install::plan(
+            self.subagents.for_task(&card),
+            &self.subagents.catalog,
+            &backend,
+            &crate::subagents::install::Options {
+                skills: self.cfg.subagents.skills,
+                max_skills_tokens: self.cfg.subagents.max_skills_tokens,
+                extra_skills: &card.skills,
+            },
+        );
+        let (setup_files, env) = (inst.setup_files, inst.env);
+        let text = prompt::render_task_prompt(&card, inst.preamble.as_deref(), context.as_deref());
         let prompt_hash = self
             .artifacts
             .put(text.as_bytes(), "prompt")
@@ -1527,10 +1531,11 @@ impl Engine<'_> {
                         return EX_UNRESOLVED;
                     }
                     let ram_low = self.state.resource_snapshot.free_ram_mb
-                        < self.state.config.min_free_ram_mb;
+                        < self.state.config.min_free_ram_mb
+                        || nox_core::ledger::waiting_for_ram(&self.state);
                     if ram_low {
                         let since = *self.ram_wait_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() > Duration::from_secs(60) {
+                        if since.elapsed() > Duration::from_secs(RAM_WAIT_S) {
                             return EX_RESOURCE_GUARD;
                         }
                         self.sample_resources(true);
@@ -1578,10 +1583,15 @@ impl Engine<'_> {
         let path = dir.join(format!("R{}.md", self.run_id));
         let branch = format!("nox/R{}/integration", self.run_id);
         let mut md = format!(
-            "# NOX run R{}: {}\n\n- exit code: {code} ({reason})\n- integration branch: `{branch}` at `{}`\n\n## Tasks\n\n| task | status | attempts (counted / total) | backend | last failure |\n|---|---|---|---|---|\n",
+            "# NOX run R{}: {}\n\n- exit code: {code} ({reason})\n- integration branch: `{branch}` at `{}`\n- subagents: {}\n\n## Tasks\n\n| task | status | attempts (counted / total) | backend | last failure |\n|---|---|---|---|---|\n",
             self.run_id,
             enum_str(&self.state.run.status),
             short(&self.state.integration_head),
+            if self.subagents.configured.is_empty() || self.subagents.configured == self.subagents.provider {
+                self.subagents.provider.clone()
+            } else {
+                format!("{} (configured {})", self.subagents.provider, self.subagents.configured)
+            },
         );
         for t in self.state.tasks.values() {
             let last = t
@@ -1777,6 +1787,16 @@ fn start(
     if let Some(n) = opts.max_parallel {
         cfg.parallel.max_parallel_agents = n.max(1);
     }
+    if let Some(p) = &opts.subagents {
+        if !nox_store::SUBAGENT_PROVIDERS.contains(&p.as_str()) {
+            return Err(Report::error(
+                EX_USAGE,
+                "PROVIDER",
+                format!("unknown subagents provider `{p}`; use one of x-agents, ide, auto, off"),
+            ));
+        }
+        cfg.subagents.provider = p.clone();
+    }
     let backends = backends::resolve(&cfg);
     if backends.is_empty() {
         return Err(Report::error(
@@ -1797,7 +1817,7 @@ fn start(
             "no run yet; start one with `nox plan \"<goal>\"`",
         ));
     }
-    let charters = crate::subagents::resolve(root, &cfg);
+    let subagents = crate::subagents::resolve(root, &cfg);
     let core = core_config(&cfg, &backends);
     let loaded = load(&store, Some(&artifacts), run_id, core)
         .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
@@ -1832,13 +1852,15 @@ fn start(
             ))
         }
     }
-    let Some((_, integration_wt)) = loaded.integration.clone() else {
+    let Some((integration_branch, integration_wt)) = loaded.integration.clone() else {
         return Err(Report::error(
             EX_UNEXPECTED,
             "NO_INTEGRATION",
             "run has no integration branch",
         ));
     };
+    nox_exec::ensure_integration_checkout(root, &integration_wt, &integration_branch, None)
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
     let _ = std::fs::remove_file(root.join(CONTROL_FILE));
 
     let (tx, rx) = mpsc::channel();
@@ -1849,6 +1871,8 @@ fn start(
         run_all_checks: cfg.verification.run_all_checks,
         sem: Arc::new(Semaphore::new(cfg.parallel.max_parallel_checks as usize)),
         artifacts_dir: root.join(".nox/artifacts"),
+        min_free_ram_mb: cfg.parallel.min_free_ram_mb,
+        ram_wait_max: Duration::from_secs(RAM_WAIT_S),
     };
     let (merge_tx, merge_rx) = mpsc::channel();
     let mctx = MergeCtx {
@@ -1873,7 +1897,7 @@ fn start(
         artifacts,
         cfg,
         backends,
-        charters,
+        subagents,
         run_id,
         state: loaded.state,
         cards: loaded.cards,
@@ -1907,21 +1931,30 @@ fn start(
         .map(|b| format!("{}×{}", b.id, b.slots))
         .collect();
     eng.line(
-        json!({"type":"run_started","run_id":run_id,"goal":loaded.goal,"max_parallel":cap,"backends":names}),
+        json!({"type":"run_started","run_id":run_id,"goal":loaded.goal,"max_parallel":cap,"backends":names,
+               "subagents":eng.subagents.provider}),
         format!(
-            "run R{run_id}: {} task(s), up to {cap} in parallel on {}",
+            "run R{run_id}: {} task(s), up to {cap} in parallel on {}; subagents: {}",
             eng.state.tasks.len(),
-            names.join(", ")
+            names.join(", "),
+            eng.subagents.provider
         ),
     );
-    if !eng.charters.is_empty() {
+    for w in eng.subagents.warnings.clone() {
+        eng.line(
+            json!({"type":"subagents_warning","message":w}),
+            format!("warning: {w}"),
+        );
+    }
+    if !eng.subagents.is_empty() {
         let map: Vec<String> = eng
-            .charters
+            .subagents
+            .by_kind
             .iter()
-            .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.name))
+            .map(|(k, c)| format!("{}={}", backends::kind_str(*k), c.id))
             .collect();
         eng.line(
-            json!({"type":"subagents","charters":map}),
+            json!({"type":"subagents","provider":eng.subagents.provider,"charters":map}),
             format!("subagents: {}", map.join(" ")),
         );
     }
@@ -2378,11 +2411,18 @@ pub fn explain(root: &Path, task: &str) -> Report {
 
 /// All invariants for the latest run: the log checks (`nox_core::invariants`: I1–I4, I8, I9 and
 /// reducer violations) plus I10 once the run has finished (no attempt worktree or branch left).
+/// The state a run's log folds from: the project's core config and the starting cap.
+pub fn initial_state(root: &Path, run_id: i64) -> State {
+    let cfg = Config::load_project(root).unwrap_or_default();
+    let mut s = State::new(run_id);
+    s.config = core_config(&cfg, &backends::resolve(&cfg));
+    s.run.dynamic_cap = s.config.max_parallel_agents;
+    s
+}
+
 pub fn check_invariants(root: &Path) -> Result<(i64, Vec<String>), Report> {
     let (_store, run_id, events) = read_log(root)?;
-    let cfg = Config::load_project(root).unwrap_or_default();
-    let mut initial = State::new(run_id);
-    initial.config = core_config(&cfg, &backends::resolve(&cfg));
+    let initial = initial_state(root, run_id);
     let mut out: Vec<String> = nox_core::invariants::check(&initial, &events)
         .iter()
         .map(|v| v.to_string())

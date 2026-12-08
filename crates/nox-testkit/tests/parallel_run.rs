@@ -165,7 +165,7 @@ fn run_pausing(p: &Proj, hard: bool, after_ms: u64) -> (i32, Vec<serde_json::Val
     let dir = p.dir.clone();
     let code = nox_runtime::exec::run(
         &p.dir,
-        &nox_runtime::exec::RunOpts { max_parallel: None },
+        &nox_runtime::exec::RunOpts::default(),
         false,
         &mut |l| {
             if l.json["type"] == "dispatched" && pauser.is_none() {

@@ -88,6 +88,21 @@ pub struct CheckEnv {
     pub run_all_checks: bool,
     pub sem: Arc<Semaphore>,
     pub artifacts_dir: PathBuf,
+    /// a check set starts only with this much free RAM (polled every second)
+    pub min_free_ram_mb: u64,
+    /// give up waiting for RAM after this long and run anyway
+    pub ram_wait_max: std::time::Duration,
+}
+
+/// Block until `free_ram_mb ≥ min` (spec 8.3 verification scheduling), at most `max`.
+pub fn wait_for_ram(min: u64, max: std::time::Duration) {
+    if min == 0 {
+        return;
+    }
+    let start = std::time::Instant::now();
+    while crate::free_ram_mb() < min && start.elapsed() < max {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 pub struct Verified {
@@ -126,6 +141,7 @@ const EXCERPT_CAP: usize = 8 * 1024;
 pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) -> Verified {
     let outs = {
         let _permit = env.sem.acquire();
+        wait_for_ram(env.min_free_ram_mb, env.ram_wait_max);
         nox_verify::run_checks(
             checks,
             &nox_verify::VerifyCfg {
@@ -299,14 +315,19 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     if cancelled() {
         return;
     }
-    // top-level directories created only for setup files (and whatever the agent puts there)
-    let scratch_dirs: Vec<String> = job
-        .setup_files
-        .iter()
-        .filter_map(|(rel, _)| rel.split('/').next().filter(|d| *d != rel.as_str()))
-        .filter(|d| !wt.path.join(d).exists())
-        .map(str::to_string)
-        .collect();
+    // the shallowest directories created only for setup files (and whatever the agent puts there)
+    let mut scratch_dirs: Vec<String> = vec![];
+    for (rel, _) in &job.setup_files {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if let Some(d) = (1..parts.len())
+            .map(|n| parts[..n].join("/"))
+            .find(|d| !wt.path.join(d).exists())
+        {
+            if !scratch_dirs.contains(&d) {
+                scratch_dirs.push(d);
+            }
+        }
+    }
     for (rel, content) in &job.setup_files {
         let p = wt.path.join(rel);
         if let Some(d) = p.parent() {
