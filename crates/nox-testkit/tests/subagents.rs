@@ -452,3 +452,118 @@ fn a_missing_agent_is_a_warning_not_a_failure() {
         std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
     assert!(!prompt.contains("You are"), "{prompt}");
 }
+
+#[test]
+fn skills_go_into_the_prompt_within_the_budget() {
+    let p = project("subskills", &[]);
+    upstream(&p.dir.join("x-agents"));
+    p.config(1, "[subagents]\nsource = \"x-agents\"\n");
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    let run = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let prompt =
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
+    assert!(prompt.contains("You are MODULAR-CODER."), "{prompt}");
+    assert!(
+        prompt.contains("### clean-code\n\nKeep functions small"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("# Clean code") && prompt.contains("Commit small."),
+        "{prompt}"
+    );
+
+    // a tight budget keeps names and descriptions but drops bodies
+    drop(p);
+    let p = project("subskillsbudget", &[]);
+    upstream(&p.dir.join("x-agents"));
+    p.config(
+        1,
+        "[subagents]\nsource = \"x-agents\"\nmax_skills_tokens = 12\n",
+    );
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    let run = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    assert_eq!(p.run(None).0, 0);
+    let prompt =
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
+    assert!(prompt.contains("### git-ops\n\nGit hygiene"), "{prompt}");
+    assert!(
+        !prompt.contains("# Clean code") && !prompt.contains("Commit small."),
+        "{prompt}"
+    );
+
+    // skills off
+    drop(p);
+    let p = project("subskillsoff", &[]);
+    upstream(&p.dir.join("x-agents"));
+    p.config(1, "[subagents]\nsource = \"x-agents\"\nskills = false\n");
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    let run = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    assert_eq!(p.run(None).0, 0);
+    let prompt =
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
+    assert!(!prompt.contains("## Skills"), "{prompt}");
+}
+
+#[test]
+fn skills_installed_in_a_claude_style_dir_never_reach_the_integration_tree() {
+    let p = project("subskillsdir", &[(".claude/settings.json", "{}\n")]);
+    upstream(&p.dir.join("x-agents"));
+    std::fs::write(
+        p.dir.join("nox.toml"),
+        format!(
+            "[executor]\ndefault_timeout_s = 30\n\n[parallel]\nmax_parallel_agents = 1\nmin_free_ram_mb = 0\n\n\
+             [subagents]\nsource = \"x-agents\"\n\n\
+             [[agents.backends]]\nid = \"cc\"\ncommand = [{:?}, \"--script\", {:?}]\nskills_dir = \".claude/skills\"\n",
+            env!("CARGO_BIN_EXE_mock-adapter"),
+            p.script.display().to_string(),
+        ),
+    )
+    .unwrap();
+    p.script(json!({"T1": [writes(0, &[("a.txt", "a")])]}));
+    let run = p.seed(vec![task("T1", &["a.txt"], &[])]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let prompt =
+        std::fs::read_to_string(p.dir.join(format!(".nox/prompts/R{run}-T1-a1.md"))).unwrap();
+    assert!(
+        prompt.contains("Installed for this task in `.claude/skills/`")
+            && prompt.contains("- `clean-code`: Keep functions small"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("# Clean code"), "{prompt}");
+    let tree = git(
+        &p.dir,
+        &["ls-tree", "-r", "--name-only", &p.integration_branch(run)],
+    );
+    assert!(
+        tree.contains(".claude/settings.json") && !tree.contains("skills"),
+        "{tree}"
+    );
+
+    // the plan itself: every file of the skill directory, under the backend's directory
+    let cfg = Config::load_project(&p.dir).unwrap();
+    let r = subagents::resolve(&p.dir, &cfg);
+    let b = &nox_runtime::backends::resolve(&cfg)[0];
+    let inst = subagents::install::plan(
+        r.catalog.agent("modular-coder"),
+        &r.catalog,
+        b,
+        &subagents::install::Options {
+            skills: true,
+            max_skills_tokens: 3000,
+            extra_skills: &["nope".to_string()],
+        },
+    );
+    let files: Vec<&str> = inst.setup_files.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(
+        files,
+        [
+            ".claude/skills/clean-code/SKILL.md",
+            ".claude/skills/clean-code/references/naming.md",
+            ".claude/skills/git-ops/SKILL.md"
+        ]
+    );
+    assert_eq!(inst.missing_skills, ["nope"]);
+}

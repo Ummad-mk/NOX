@@ -10,6 +10,7 @@
 //! `NOX_SUBAGENT`; every other backend gets the charter prepended to the task prompt.
 
 pub mod catalog;
+pub mod install;
 pub mod resolve;
 pub mod source;
 

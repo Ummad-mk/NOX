@@ -299,14 +299,19 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     if cancelled() {
         return;
     }
-    // top-level directories created only for setup files (and whatever the agent puts there)
-    let scratch_dirs: Vec<String> = job
-        .setup_files
-        .iter()
-        .filter_map(|(rel, _)| rel.split('/').next().filter(|d| *d != rel.as_str()))
-        .filter(|d| !wt.path.join(d).exists())
-        .map(str::to_string)
-        .collect();
+    // the shallowest directories created only for setup files (and whatever the agent puts there)
+    let mut scratch_dirs: Vec<String> = vec![];
+    for (rel, _) in &job.setup_files {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if let Some(d) = (1..parts.len())
+            .map(|n| parts[..n].join("/"))
+            .find(|d| !wt.path.join(d).exists())
+        {
+            if !scratch_dirs.contains(&d) {
+                scratch_dirs.push(d);
+            }
+        }
+    }
     for (rel, content) in &job.setup_files {
         let p = wt.path.join(rel);
         if let Some(d) = p.parent() {

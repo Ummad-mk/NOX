@@ -75,6 +75,10 @@ pub struct Backend {
     /// task kinds this backend accepts (implement|test|docs|refactor|config); empty → all
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// worktree directory the agent CLI reads skills from (`.claude/skills` for Claude-style
+    /// tools); unset → `.opencode/skills` for opencode, else skills go into the prompt; `""` → prompt
+    #[serde(default)]
+    pub skills_dir: Option<String>,
 }
 
 /// Subagent charters (e.g. <https://github.com/Ummad-mk/X-agents>) injected per task kind.
@@ -99,6 +103,15 @@ pub struct Subagents {
     pub docs: String,
     #[serde(default = "d_devops")]
     pub config: String,
+    /// give agents the skills their charter declares
+    #[serde(default = "d_true")]
+    pub skills: bool,
+    /// cap on skill text placed in a prompt (backends without a skills directory)
+    #[serde(default = "d_max_skills_tokens")]
+    pub max_skills_tokens: usize,
+}
+fn d_max_skills_tokens() -> usize {
+    3000
 }
 impl Default for Subagents {
     fn default() -> Self {
@@ -111,6 +124,8 @@ impl Default for Subagents {
             test: d_test_writer(),
             docs: d_doc_writer(),
             config: d_devops(),
+            skills: true,
+            max_skills_tokens: d_max_skills_tokens(),
         }
     }
 }

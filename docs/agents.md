@@ -97,6 +97,20 @@ the run output); the task runs without a charter.
   removed before NOX commits the attempt.
 - **Every other backend:** the charter text is placed at the top of the task prompt.
 
+### Skills
+
+A charter's skills (frontmatter `skills:` or the X-agents body line `- Skills: a, b`) are looked up
+in the catalog's `skills/` and given to the agent:
+
+- a backend with a skills directory gets each skill directory copied into the attempt worktree
+  (`.opencode/skills/<id>/` for `opencode`; set `skills_dir = ".claude/skills"` on a backend that
+  wraps a Claude-style CLI) and the prompt only lists them;
+- every other backend gets the skill names and descriptions in the prompt, plus the bodies while
+  they fit `[subagents] max_skills_tokens` (default 3000).
+
+Installed skills, like the agent file, are removed before NOX commits the attempt.
+`[subagents] skills = false` turns this off.
+
 ## Live run
 
 Run this once a provider key works. It is the procedure for the open question "Live agent run

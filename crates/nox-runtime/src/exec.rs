@@ -1011,24 +1011,18 @@ impl Engine<'_> {
                 evidence.trim()
             )
         });
-        let charter = self.subagents.for_task(&card).cloned();
-        let (setup_files, env, prompt_charter) = match &charter {
-            Some(c) if backend.profile == "opencode" => (
-                vec![(
-                    format!(
-                        "{}/{}.md",
-                        crate::subagents::OPENCODE_AGENT_DIR,
-                        c.opencode_agent_name()
-                    ),
-                    c.opencode_agent_file(),
-                )],
-                vec![("NOX_SUBAGENT".to_string(), c.opencode_agent_name())],
-                None,
-            ),
-            Some(c) => (vec![], vec![], Some(c.body.clone())),
-            None => (vec![], vec![], None),
-        };
-        let text = prompt::render_task_prompt(&card, prompt_charter.as_deref(), context.as_deref());
+        let inst = crate::subagents::install::plan(
+            self.subagents.for_task(&card),
+            &self.subagents.catalog,
+            &backend,
+            &crate::subagents::install::Options {
+                skills: self.cfg.subagents.skills,
+                max_skills_tokens: self.cfg.subagents.max_skills_tokens,
+                extra_skills: &[],
+            },
+        );
+        let (setup_files, env) = (inst.setup_files, inst.env);
+        let text = prompt::render_task_prompt(&card, inst.preamble.as_deref(), context.as_deref());
         let prompt_hash = self
             .artifacts
             .put(text.as_bytes(), "prompt")
