@@ -684,6 +684,10 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 .unwrap_or(s.merged.len());
             let dropped: Vec<MergeRecord> = s.merged.split_off(keep);
             s.integration_head = to_commit.clone();
+            // a red final acceptance sends the run back to work
+            if s.run.status == RunStatus::Finalizing {
+                s.run.status = RunStatus::Running;
+            }
             for id in invalidated_task_ids {
                 if let Some(t) = s.tasks.get_mut(id) {
                     if let Some(a) = t.in_flight.take() {

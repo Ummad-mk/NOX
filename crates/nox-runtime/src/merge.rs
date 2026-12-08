@@ -3,6 +3,7 @@
 //! base == head → fast-forward; otherwise `rebase --onto <head> <base>` in the attempt worktree,
 //! post-rebase checks, fast-forward. Conflicts and red post-rebase checks bounce the item.
 
+use crate::checkpoint::{self, CkptJob};
 use crate::worker::{failure, verify, CheckEnv, Msg};
 use nox_exec::{attempt, git};
 use nox_protocol::*;
@@ -23,6 +24,11 @@ pub enum MergeMsg {
     Job(MergeJob),
     /// the integration head was moved by NOX itself (reset); adopt it as the expected head
     SetHead(String),
+    Checkpoint(CkptJob),
+    /// `git reset --hard` the integration worktree (after `IntegrationReset` is in the log)
+    Reset(String),
+    /// a culprit was found but no reset follows; merge on
+    Continue,
 }
 
 pub struct MergeCtx {
@@ -34,10 +40,50 @@ pub struct MergeCtx {
     pub tx: Sender<Msg>,
 }
 
+fn reset(ctx: &mut MergeCtx, to: &str) {
+    let _g = git::git_lock();
+    let _ = git::reset_hard(&ctx.integration_wt, to, &ctx.root.join(".nox/worktrees"));
+    ctx.expected_head = to.to_string();
+}
+
 pub fn consumer(mut ctx: MergeCtx, rx: Receiver<MergeMsg>) {
-    for msg in rx {
+    while let Ok(msg) = rx.recv() {
         match msg {
             MergeMsg::SetHead(h) => ctx.expected_head = h,
+            MergeMsg::Reset(to) => reset(&mut ctx, &to),
+            MergeMsg::Continue => {}
+            MergeMsg::Checkpoint(job) => {
+                let outcome = checkpoint::run(&ctx.root, &ctx.checks, &job);
+                let wait = outcome.culprit.is_some();
+                let _ = ctx.tx.send(Msg::Checkpoint {
+                    final_: job.final_,
+                    outcome,
+                });
+                if !wait {
+                    continue;
+                }
+                // jobs sent meanwhile were planned against the old head: hand them back
+                let mut held = Vec::new();
+                loop {
+                    match rx.recv() {
+                        Ok(MergeMsg::Reset(to)) => {
+                            reset(&mut ctx, &to);
+                            break;
+                        }
+                        Ok(MergeMsg::Continue) => break,
+                        Ok(MergeMsg::SetHead(h)) => ctx.expected_head = h,
+                        Ok(MergeMsg::Job(j)) => held.push(j),
+                        Ok(MergeMsg::Checkpoint(_)) => {}
+                        Err(_) => return,
+                    }
+                }
+                for j in held {
+                    let _ = ctx.tx.send(Msg::MergeDone {
+                        task_id: j.task_id,
+                        git_error: None,
+                    });
+                }
+            }
             MergeMsg::Job(job) => {
                 let out = merge_one(&mut ctx, &job);
                 let _ = ctx.tx.send(Msg::Events {

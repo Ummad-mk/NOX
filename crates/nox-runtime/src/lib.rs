@@ -3,6 +3,7 @@
 //! backends (`backends`).
 
 pub mod backends;
+pub mod checkpoint;
 pub mod exec;
 pub mod merge;
 pub mod planning;

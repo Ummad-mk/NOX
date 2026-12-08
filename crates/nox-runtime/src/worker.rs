@@ -33,6 +33,12 @@ pub enum Msg {
         attempt: u32,
         paths: Vec<String>,
     },
+    /// a checkpoint / final acceptance finished on the merge consumer; when it names a culprit
+    /// the consumer waits for `MergeMsg::Reset` (or `Continue`) before merging anything else
+    Checkpoint {
+        final_: bool,
+        outcome: crate::checkpoint::CkptOutcome,
+    },
     /// the merge consumer finished one item (`git_error`: failed for a reason other than content)
     MergeDone {
         task_id: String,

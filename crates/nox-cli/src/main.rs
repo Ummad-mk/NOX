@@ -87,6 +87,14 @@ enum Cmd {
         #[arg(long)]
         hard: bool,
     },
+    /// Explain one task: attempts, failures, ladder steps, and what to do next.
+    Explain { task: String },
+    /// Give a needs-human / blocked / abandoned task a fresh attempt budget.
+    Retry { task: String },
+    /// Give up on a task (its dependents become blocked).
+    Abandon { task: String },
+    /// Replay the event log and check it is deterministic and invariant-clean.
+    Replay,
     /// Version info.
     Version,
 }
@@ -150,6 +158,10 @@ fn real_main(cli: Cli) -> i32 {
         Cmd::Resume { max_parallel } => cmd_run(&project, json, max_parallel, true),
         Cmd::Tasks => print_report(json, &exec::tasks(&project)),
         Cmd::Pause { hard } => print_report(json, &exec::pause(&project, hard)),
+        Cmd::Explain { task } => print_report(json, &exec::explain(&project, &task)),
+        Cmd::Retry { task } => print_report(json, &exec::task_command(&project, &task, true)),
+        Cmd::Abandon { task } => print_report(json, &exec::task_command(&project, &task, false)),
+        Cmd::Replay => print_report(json, &exec::replay(&project)),
     }
 }
 

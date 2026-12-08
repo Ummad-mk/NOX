@@ -88,6 +88,11 @@ pub struct Loaded {
     pub cards: BTreeMap<String, TaskCard>,
     pub integration: Option<(String, PathBuf)>,
     pub goal: String,
+    /// design acceptance checks (final acceptance)
+    pub acceptance: Vec<Acceptance>,
+    pub groups: Vec<TaskGroup>,
+    /// the last event that moved the integration head was `IntegrationReset`
+    pub reset_last: bool,
 }
 
 pub fn load(
@@ -102,9 +107,37 @@ pub fn load(
     let mut cards = BTreeMap::new();
     let mut integration = None;
     let mut goal = String::new();
+    let mut acceptance = Vec::new();
+    let mut groups = Vec::new();
+    let mut reset_last = false;
+    let json_of = |h: &Option<String>| -> Option<serde_json::Value> {
+        let bytes = artifacts?.get(h.as_ref()?).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
     for e in &events {
         state = step(&state, e).0;
         match &e.payload {
+            EventPayload::DesignReceived {
+                parsed_artifact,
+                lint_errors,
+                ..
+            } if lint_errors.is_empty() => {
+                if let Some(v) = json_of(parsed_artifact) {
+                    acceptance =
+                        serde_json::from_value(v["acceptance"].clone()).unwrap_or_default();
+                }
+            }
+            EventPayload::PlanReceived {
+                parsed_artifact,
+                lint_errors,
+                ..
+            } if lint_errors.is_empty() => {
+                if let Some(v) = json_of(parsed_artifact) {
+                    groups = serde_json::from_value(v["groups"].clone()).unwrap_or_default();
+                }
+            }
+            EventPayload::MergeSucceeded { .. } => reset_last = false,
+            EventPayload::IntegrationReset { .. } => reset_last = true,
             EventPayload::TaskCreated {
                 card,
                 card_artifact,
@@ -134,6 +167,9 @@ pub fn load(
         cards,
         integration,
         goal,
+        acceptance,
+        groups,
+        reset_last,
     })
 }
 
@@ -165,6 +201,13 @@ struct Engine<'o> {
     git_errors: u32,
     stub_hits: BTreeMap<(String, u32), Vec<String>>,
     interrupted: bool,
+    acceptance: Vec<Acceptance>,
+    groups: Vec<TaskGroup>,
+    ckpt_pending: bool,
+    ckpt_n: u32,
+    final_wanted: bool,
+    /// stopped for a human although no single task is to blame (exit 4)
+    human_stop: Option<String>,
     last_sample: Instant,
     ram_wait_since: Option<Instant>,
 }
@@ -239,6 +282,17 @@ impl Engine<'_> {
     /// Keep the projection tables in step with the log (best effort: they are rebuildable).
     fn project(&mut self, e: &Event) {
         let run = self.run_id;
+        match &e.payload {
+            EventPayload::CheckpointPassed {
+                merged_task_ids, ..
+            } => {
+                let _ = self.store.mark_checkpoint(run, merged_task_ids);
+            }
+            EventPayload::IntegrationReset { to_commit, .. } => {
+                let _ = self.store.drop_merges_from(run, to_commit);
+            }
+            _ => {}
+        }
         let Some(task) = e.task_id.clone() else {
             return;
         };
@@ -621,15 +675,274 @@ impl Engine<'_> {
         attempt::discard_worktree(&self.root, &path, delete_branch.then_some(branch.as_str()));
     }
 
-    /// All tasks merged → run finished. (Final acceptance checks: Phase 4a.7.)
+    /// All tasks merged → final acceptance on the merge consumer; `RunFinished` when it is green.
     fn finalize(&mut self) -> Vec<Command> {
-        self.emit(vec![(
-            None,
-            None,
-            EventPayload::RunFinished {
-                reason: Some("all tasks merged".into()),
+        if self.ckpt_pending {
+            self.final_wanted = true;
+        } else {
+            self.request_checkpoint(true);
+        }
+        vec![]
+    }
+
+    /// Checks a checkpoint at the current head runs, each with the merge index that owns it.
+    fn checkpoint_checks(&self, final_: bool) -> Vec<(Check, Option<usize>)> {
+        let idx = |task: &str| {
+            self.state
+                .merged
+                .iter()
+                .position(|m| m.task_id == task)
+                .unwrap_or(0)
+        };
+        let done = |t: &str| {
+            self.state
+                .tasks
+                .get(t)
+                .map(|t| t.status == TaskStatus::Done)
+                .unwrap_or(false)
+        };
+        let mut out: Vec<(Check, Option<usize>)> = Vec::new();
+        for t in self
+            .state
+            .tasks
+            .values()
+            .filter(|t| t.status == TaskStatus::Done)
+        {
+            if let Some(c) = self.cards.get(&t.id) {
+                for ch in &c.checks {
+                    out.push((ch.clone(), Some(idx(&t.id))));
+                }
+            }
+        }
+        for g in &self.groups {
+            if !g.task_ids.is_empty() && g.task_ids.iter().all(|t| done(t)) {
+                let owner = g.task_ids.iter().map(|t| idx(t)).max().unwrap_or(0);
+                for ch in &g.integration_checks {
+                    out.push((ch.clone(), Some(owner)));
+                }
+            }
+        }
+        if final_ {
+            for a in &self.acceptance {
+                out.push((
+                    Check::Command {
+                        id: a.id.clone(),
+                        tier: OracleTier::O3,
+                        argv: a.argv.clone(),
+                        cwd: ".".into(),
+                        timeout_s: a.timeout_s,
+                        expect: Expect {
+                            exit_code: 0,
+                            stdout_regex: None,
+                            stderr_regex_absent: None,
+                        },
+                        env: None,
+                    },
+                    None,
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        out.retain(|(c, _)| seen.insert(c.id().to_string()));
+        out
+    }
+
+    fn request_checkpoint(&mut self, final_: bool) {
+        self.ckpt_n += 1;
+        let job = crate::checkpoint::CkptJob {
+            n: self.ckpt_n,
+            commit: self.state.integration_head.clone(),
+            merges: self
+                .state
+                .merged
+                .iter()
+                .map(|m| crate::checkpoint::MergedStep {
+                    task_id: m.task_id.clone(),
+                    old_head: m.old_head.clone(),
+                    new_head: m.new_head.clone(),
+                })
+                .collect(),
+            checks: self.checkpoint_checks(final_),
+            final_,
+        };
+        let merged = job.merges.len();
+        if let Some(tx) = &self.merge_tx {
+            if tx.send(MergeMsg::Checkpoint(job)).is_ok() {
+                self.ckpt_pending = true;
+            }
+        }
+        let head = self.state.integration_head.clone();
+        self.line(
+            json!({"type":"checkpoint_started","final":final_,"head":head,"merges":merged}),
+            if final_ {
+                format!("final acceptance at {}", short(&head))
+            } else {
+                format!("checkpoint at {} ({merged} merge(s))", short(&head))
             },
-        )])
+        );
+    }
+
+    /// After a merge: checkpoint every `checkpoint_every_merges` merges and when a group completes.
+    fn maybe_checkpoint(&mut self, merged_task: &str) {
+        if self.ckpt_pending || self.state.run.status != RunStatus::Running {
+            return;
+        }
+        let every = self.state.config.checkpoint_every_merges;
+        let due = every > 0 && self.state.merges_since_checkpoint >= every;
+        let group_done = self.groups.iter().any(|g| {
+            g.task_ids.iter().any(|t| t == merged_task)
+                && g.task_ids.iter().all(|t| {
+                    self.state
+                        .tasks
+                        .get(t)
+                        .map(|t| t.status == TaskStatus::Done)
+                        .unwrap_or(false)
+                })
+        });
+        if due || group_done {
+            self.request_checkpoint(false);
+        }
+    }
+
+    fn on_checkpoint(&mut self, final_: bool, outcome: crate::checkpoint::CkptOutcome) {
+        self.ckpt_pending = false;
+        let batch = outcome
+            .events
+            .into_iter()
+            .map(|e| (None, None, e))
+            .collect();
+        let cmds = self.emit(batch);
+        self.handle(cmds);
+        if outcome.passed {
+            let head = self.state.integration_head.clone();
+            self.line(
+                json!({"type":"checkpoint_passed","final":final_,"head":head}),
+                format!("checkpoint green at {}", short(&head)),
+            );
+            if final_ && self.state.run.status == RunStatus::Finalizing {
+                let cmds = self.emit(vec![(
+                    None,
+                    None,
+                    EventPayload::RunFinished {
+                        reason: Some("all tasks merged; final acceptance green".into()),
+                    },
+                )]);
+                self.handle(cmds);
+            }
+        } else if let Some(c) = outcome.culprit {
+            self.integration_reset(c);
+        } else {
+            let why = outcome
+                .unattributed
+                .unwrap_or_else(|| "checkpoint failed".into());
+            let reason = if final_ {
+                format!("final acceptance failed: {why}")
+            } else {
+                format!("checkpoint failed: {why}")
+            };
+            self.line(
+                json!({"type":"checkpoint_failed","final":final_,"reason":reason}),
+                reason.clone(),
+            );
+            let cmds = self.emit(vec![(
+                None,
+                None,
+                EventPayload::RunPaused {
+                    reason: Some(reason.clone()),
+                },
+            )]);
+            self.handle(cmds);
+            self.human_stop = Some(reason);
+        }
+        if self.final_wanted && self.state.run.status == RunStatus::Finalizing {
+            self.final_wanted = false;
+            self.request_checkpoint(true);
+        }
+    }
+
+    /// Spec 8.7: move the integration head back to before the culprit's merge. The culprit reruns
+    /// (counted INTEGRATION_FAILURE); merged or running tasks that depend on it are invalidated (not
+    /// counted); the other merges after it are re-queued and rebased onto the new head.
+    fn integration_reset(&mut self, c: crate::checkpoint::Culprit) {
+        let merged = self.state.merged.clone();
+        let Some(pos) = merged.iter().position(|m| m.task_id == c.task_id) else {
+            if let Some(tx) = &self.merge_tx {
+                let _ = tx.send(MergeMsg::Continue);
+            }
+            return;
+        };
+        let to = merged[pos].old_head.clone();
+        let dropped: Vec<String> = merged[pos..].iter().map(|m| m.task_id.clone()).collect();
+        let mut invalidated = vec![c.task_id.clone()];
+        for t in self.state.tasks.values() {
+            if t.id != c.task_id
+                && (dropped.contains(&t.id) || t.in_flight.is_some())
+                && depends_transitively(&self.state, &t.id, &c.task_id)
+            {
+                invalidated.push(t.id.clone());
+            }
+        }
+        let requeued: Vec<String> = dropped
+            .iter()
+            .filter(|t| !invalidated.contains(t))
+            .cloned()
+            .collect();
+        let sig = format!("CHECKPOINT:{}", c.failed_check_ids.join(","));
+        let evidence = worker::failure(FailureClass::IntegrationFailure, &sig, &c.evidence);
+        let mut batch: Batch = vec![(
+            None,
+            None,
+            EventPayload::IntegrationReset {
+                to_commit: to.clone(),
+                invalidated_task_ids: invalidated.clone(),
+                requeued_task_ids: requeued.clone(),
+            },
+        )];
+        let ladder = self.state.tasks.get(&c.task_id).and_then(|t| {
+            nox_core::ladder::for_task(
+                t,
+                FailureClass::IntegrationFailure,
+                &sig,
+                self.state.config.max_attempts_per_task.max(1),
+            )
+        });
+        batch.push((Some(c.task_id.clone()), None, evidence));
+        if let Some((from, to_rung, change)) = ladder {
+            batch.push((
+                Some(c.task_id.clone()),
+                None,
+                EventPayload::LadderAdvanced {
+                    from_rung: from,
+                    to_rung,
+                    change,
+                },
+            ));
+        }
+        let cmds = self.emit(batch);
+        if let Some(tx) = &self.merge_tx {
+            let _ = tx.send(MergeMsg::Reset(to.clone()));
+        }
+        self.line(
+            json!({"type":"integration_reset","to":to,"culprit":c.task_id,"invalidated":invalidated,"requeued":requeued}),
+            format!(
+                "checkpoint red: {} broke it; integration reset to {} (re-queued: {})",
+                c.task_id,
+                short(&to),
+                if requeued.is_empty() { "none".to_string() } else { requeued.join(", ") }
+            ),
+        );
+        self.handle(cmds);
+        // attempts that lost their task (invalidated dependents) stop now
+        self.cancel_stale_workers();
+        let queued: Vec<String> = self
+            .state
+            .merge_queue
+            .iter()
+            .map(|m| m.task_id.clone())
+            .collect();
+        for t in queued {
+            self.send_merge(&t);
+        }
     }
 
     fn send_merge(&mut self, task_id: &str) {
@@ -761,12 +1074,19 @@ impl Engine<'_> {
                         )
                     });
                     let copy = conflict.then(|| events.clone());
+                    let merged = events
+                        .iter()
+                        .any(|e| matches!(e, EventPayload::MergeSucceeded { .. }));
                     self.emit_task(&task_id, Some(attempt), events);
+                    if merged {
+                        self.maybe_checkpoint(&task_id);
+                    }
                     if let Some(evs) = copy {
                         self.conflict_policy(&task_id, attempt, &evs);
                     }
                 }
             }
+            Msg::Checkpoint { final_, outcome } => self.on_checkpoint(final_, outcome),
             Msg::StubHit {
                 task_id,
                 attempt,
@@ -934,13 +1254,68 @@ impl Engine<'_> {
         }
     }
 
+    /// Requests from other `nox` invocations while this run holds the writer lock, one per line:
+    /// `pause`, `pause-hard`, `retry <task>`, `abandon <task>`.
     fn control(&mut self) {
         let path = self.root.join(CONTROL_FILE);
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
         let _ = std::fs::remove_file(&path);
-        let hard = text.trim() == "pause-hard";
+        for line in text.lines() {
+            let mut w = line.split_whitespace();
+            match (w.next(), w.next()) {
+                (Some("pause"), _) => self.pause_now(false),
+                (Some("pause-hard"), _) => self.pause_now(true),
+                (Some(cmd @ ("retry" | "abandon")), Some(task)) => {
+                    let name = if cmd == "retry" {
+                        UserCommandName::Retry
+                    } else {
+                        UserCommandName::Abandon
+                    };
+                    let cmds = self.emit(vec![(
+                        None,
+                        None,
+                        EventPayload::UserCommand {
+                            name,
+                            args: json!({"task_id":task}),
+                        },
+                    )]);
+                    self.handle(cmds);
+                    self.cancel_stale_workers();
+                    let status = self
+                        .state
+                        .tasks
+                        .get(task)
+                        .map(|t| enum_str(&t.status))
+                        .unwrap_or_default();
+                    self.line(
+                        json!({"type":"user_command","command":cmd,"task_id":task,"status":status}),
+                        format!("{cmd} {task}: now {status}"),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Workers whose attempt is no longer the task's live attempt are told to stop.
+    fn cancel_stale_workers(&self) {
+        for ((task, attempt), w) in &self.workers {
+            let live = self
+                .state
+                .tasks
+                .get(task)
+                .and_then(|t| t.in_flight.as_ref())
+                .map(|a| a.attempt)
+                == Some(*attempt);
+            if !live {
+                w.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn pause_now(&mut self, hard: bool) {
         let cmds = self.emit(vec![(
             None,
             None,
@@ -1082,7 +1457,7 @@ impl Engine<'_> {
     }
 
     fn idle(&self) -> bool {
-        self.workers.is_empty() && self.merging.is_empty()
+        self.workers.is_empty() && self.merging.is_empty() && !self.ckpt_pending
     }
 
     fn main_loop(&mut self) -> i32 {
@@ -1108,6 +1483,7 @@ impl Engine<'_> {
                 RunStatus::Finished => return EX_OK,
                 RunStatus::Failed | RunStatus::Aborted if idle => return EX_UNRESOLVED,
                 RunStatus::Paused if idle && self.interrupted => return EX_INTERRUPTED,
+                RunStatus::Paused if idle && self.human_stop.is_some() => return EX_UNRESOLVED,
                 RunStatus::Paused if idle => return EX_WAITING,
                 RunStatus::Running if idle => {
                     if schedule::stuck(&self.state) {
@@ -1159,6 +1535,76 @@ impl Engine<'_> {
         }
     }
 
+    fn write_report(&self, code: i32, reason: &str) -> Option<PathBuf> {
+        let dir = self.root.join(".nox/reports");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("R{}.md", self.run_id));
+        let branch = format!("nox/R{}/integration", self.run_id);
+        let mut md = format!(
+            "# NOX run R{}: {}\n\n- exit code: {code} ({reason})\n- integration branch: `{branch}` at `{}`\n\n## Tasks\n\n| task | status | attempts (counted / total) | backend | last failure |\n|---|---|---|---|---|\n",
+            self.run_id,
+            enum_str(&self.state.run.status),
+            short(&self.state.integration_head),
+        );
+        for t in self.state.tasks.values() {
+            let last = t
+                .last_failure
+                .as_ref()
+                .map(|(c, e)| format!("{c}: {}", e.lines().next().unwrap_or("").replace('|', "/")))
+                .unwrap_or_default();
+            md.push_str(&format!(
+                "| {} | {} | {} / {} | {} | {last} |\n",
+                t.id,
+                enum_str(&t.status),
+                t.attempts_counted,
+                t.attempts_total,
+                t.model_id.clone().unwrap_or_default(),
+            ));
+        }
+        if let Ok(rows) = self.store.merges(self.run_id) {
+            md.push_str("\n## Merges (in order)\n\n");
+            for r in rows {
+                md.push_str(&format!(
+                    "{}. {} `{}` → `{}`{}\n",
+                    r.idx + 1,
+                    r.task_id,
+                    short(&r.old_head),
+                    short(&r.new_head),
+                    if r.checkpoint {
+                        " (checkpoint green)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        let stuck: Vec<&nox_core::state::TaskState> = self
+            .state
+            .tasks
+            .values()
+            .filter(|t| matches!(t.status, TaskStatus::NeedsHuman | TaskStatus::Blocked))
+            .collect();
+        if !stuck.is_empty() {
+            md.push_str("\n## Needs attention\n\n");
+            for t in stuck {
+                md.push_str(&format!(
+                    "- **{}** is {}. See `nox explain {}`; then `nox retry {}` or `nox abandon {}`.\n",
+                    t.id,
+                    enum_str(&t.status),
+                    t.id,
+                    t.id,
+                    t.id
+                ));
+            }
+        }
+        md.push_str("\n## Take the result\n\nNOX never touches your branch. Review and merge it yourself:\n\n```\n");
+        md.push_str(&format!(
+            "git log --oneline {branch}\ngit diff HEAD...{branch}\ngit merge --ff-only {branch}   # on your branch\n```\n"
+        ));
+        atomic_write(&path, md.as_bytes()).ok()?;
+        Some(path)
+    }
+
     fn summary(&mut self, code: i32) {
         let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for t in self.state.tasks.values() {
@@ -1172,6 +1618,9 @@ impl Engine<'_> {
             EX_OK => "all tasks merged".to_string(),
             EX_WAITING => "paused; continue with `nox resume`".to_string(),
             EX_INTERRUPTED => "interrupted; continue with `nox resume`".to_string(),
+            EX_UNRESOLVED if self.human_stop.is_some() => {
+                self.human_stop.clone().unwrap_or_default()
+            }
             EX_UNRESOLVED => {
                 "some tasks need a human (see `nox tasks`); the rest are merged".to_string()
             }
@@ -1191,6 +1640,17 @@ impl Engine<'_> {
                 short(&self.state.integration_head)
             ),
         );
+        if let Some(p) = self.write_report(code, &reason) {
+            let rel = p
+                .strip_prefix(&self.root)
+                .unwrap_or(&p)
+                .display()
+                .to_string();
+            self.line(
+                json!({"type":"report","path":rel}),
+                format!("report: {rel}"),
+            );
+        }
     }
 }
 
@@ -1364,6 +1824,10 @@ fn start(
         .name("nox-merge".into())
         .spawn(move || merge::consumer(mctx, merge_rx))
         .map_err(|e| Report::error(EX_UNEXPECTED, "THREAD", e.to_string()))?;
+    if loaded.reset_last {
+        // the reset is in the log; the crash may have come before `git reset`
+        let _ = merge_tx.send(MergeMsg::Reset(loaded.state.integration_head.clone()));
+    }
 
     let mut eng = Engine {
         root: root.to_path_buf(),
@@ -1388,6 +1852,12 @@ fn start(
         git_errors: 0,
         stub_hits: BTreeMap::new(),
         interrupted: false,
+        acceptance: loaded.acceptance,
+        groups: loaded.groups,
+        ckpt_pending: false,
+        ckpt_n: 0,
+        final_wanted: false,
+        human_stop: None,
         last_sample: Instant::now(),
         ram_wait_since: None,
     };
@@ -1457,7 +1927,7 @@ pub fn pause(root: &Path, hard: bool) -> Report {
         }
         Err(r) if r.lines[0].json["code"] == "STORE_LOCKED" => {
             let text = if hard { "pause-hard" } else { "pause" };
-            match atomic_write(root.join(CONTROL_FILE), text.as_bytes()) {
+            match send_control(root, text) {
                 Ok(()) => Report::new(
                     EX_OK,
                     vec![Line::new(
@@ -1595,4 +2065,323 @@ pub fn status(root: &Path) -> Option<Report> {
             ),
         )],
     ))
+}
+
+/// Append one request line to the control file a live run polls.
+fn send_control(root: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(CONTROL_FILE))?;
+    f.write_all(format!("{line}\n").as_bytes())
+}
+
+/// `nox retry <task>` / `nox abandon <task>`: applied by the live run, or recorded directly when
+/// no run is active (continue with `nox run` / `nox resume`).
+pub fn task_command(root: &Path, task: &str, retry: bool) -> Report {
+    let (name, word) = if retry {
+        (UserCommandName::Retry, "retry")
+    } else {
+        (UserCommandName::Abandon, "abandon")
+    };
+    match open_writer_waiting(root, Duration::ZERO) {
+        Ok(mut store) => {
+            let run_id = store.max_run_id().unwrap_or(0);
+            if run_id == 0 {
+                return Report::error(EX_USAGE, "NO_RUN", "no run yet");
+            }
+            let Ok(events) = store.events_since(run_id, 0, None) else {
+                return Report::error(EX_UNEXPECTED, "STORE", "cannot read the event log");
+            };
+            let mut state = State::new(run_id);
+            for e in &events {
+                state = step(&state, e).0;
+            }
+            let Some(t) = state.tasks.get(task) else {
+                return Report::error(
+                    EX_USAGE,
+                    "NO_TASK",
+                    format!("no task `{task}` in run R{run_id}"),
+                );
+            };
+            let allowed = if retry {
+                matches!(
+                    t.status,
+                    TaskStatus::NeedsHuman | TaskStatus::Blocked | TaskStatus::Abandoned
+                )
+            } else {
+                !t.status.is_terminal()
+            };
+            if !allowed {
+                return Report::error(
+                    EX_USAGE,
+                    "BAD_STATE",
+                    format!("{task} is {}; cannot {word} it", enum_str(&t.status)),
+                );
+            }
+            let r = store.append(vec![NewEvent {
+                run_id,
+                ts: nox_store::now_rfc3339_ms(),
+                task_id: None,
+                attempt: None,
+                candidate: None,
+                payload: EventPayload::UserCommand {
+                    name,
+                    args: json!({"task_id":task}),
+                },
+            }]);
+            let _ = store.flush();
+            match r {
+                Ok(_) => Report::new(
+                    EX_OK,
+                    vec![Line::new(
+                        json!({"type":"user_command","command":word,"task_id":task,"run_id":run_id}),
+                        format!("{word} {task} recorded; continue with `nox run` (or `nox resume` if paused)"),
+                    )],
+                ),
+                Err(e) => Report::error(EX_UNEXPECTED, e.code(), e.to_string()),
+            }
+        }
+        Err(r) if r.lines[0].json["code"] == "STORE_LOCKED" => {
+            match send_control(root, &format!("{word} {task}")) {
+                Ok(()) => Report::new(
+                    EX_OK,
+                    vec![Line::new(
+                        json!({"type":"user_command_requested","command":word,"task_id":task}),
+                        format!("{word} {task} sent to the running `nox run`"),
+                    )],
+                ),
+                Err(e) => Report::error(EX_UNEXPECTED, "IO", e.to_string()),
+            }
+        }
+        Err(r) => r,
+    }
+}
+
+fn read_log(root: &Path) -> Result<(Store, i64, Vec<Event>), Report> {
+    let db = root.join(".nox/nox.db");
+    let store = Store::open_readonly(&db).map_err(|_| {
+        Report::error(
+            EX_USAGE,
+            "NOT_INITIALIZED",
+            "no .nox/ here; run `nox init` first",
+        )
+    })?;
+    let run_id = store.max_run_id().unwrap_or(0);
+    if run_id == 0 {
+        return Err(Report::error(EX_USAGE, "NO_RUN", "no run yet"));
+    }
+    let events = store
+        .events_since(run_id, 0, None)
+        .map_err(|e| Report::error(EX_UNEXPECTED, e.code(), e.to_string()))?;
+    Ok((store, run_id, events))
+}
+
+/// `nox explain <task>`: what happened to one task, attempt by attempt, and what to do next.
+pub fn explain(root: &Path, task: &str) -> Report {
+    let (_store, run_id, events) = match read_log(root) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let mut state = State::new(run_id);
+    for e in &events {
+        state = step(&state, e).0;
+    }
+    let Some(t) = state.tasks.get(task).cloned() else {
+        return Report::error(
+            EX_USAGE,
+            "NO_TASK",
+            format!("no task `{task}` in run R{run_id}"),
+        );
+    };
+    let mut lines = vec![Line::new(
+        json!({"type":"task","task_id":task,"status":t.status,"attempts_counted":t.attempts_counted,
+               "attempts_total":t.attempts_total,"rung":t.rung,"level":t.level,"depends_on":t.depends_on,
+               "backend":t.model_id}),
+        format!(
+            "{task}: {} — {} counted / {} total attempt(s), ladder R{}, level {}{}",
+            enum_str(&t.status),
+            t.attempts_counted,
+            t.attempts_total,
+            t.rung,
+            t.level,
+            if t.depends_on.is_empty() {
+                String::new()
+            } else {
+                format!(", depends on {}", t.depends_on.join(", "))
+            }
+        ),
+    )];
+    for e in events.iter().filter(|e| e.task_id.as_deref() == Some(task)) {
+        let a = e
+            .attempt
+            .map(|a| format!("attempt {a}: "))
+            .unwrap_or_default();
+        let human = match &e.payload {
+            EventPayload::TaskDispatched {
+                executor_id,
+                base_commit,
+                ..
+            } => {
+                format!("{a}dispatched on {executor_id} from {}", short(base_commit))
+            }
+            EventPayload::AttemptFinished {
+                status, summary, ..
+            } => format!(
+                "{a}agent finished ({}){}",
+                enum_str(status),
+                summary
+                    .as_ref()
+                    .map(|s| format!(": {s}"))
+                    .unwrap_or_default()
+            ),
+            EventPayload::ChecksFinished {
+                phase,
+                all_passed,
+                failed_check_ids,
+                ..
+            } => format!(
+                "{a}{} checks {}",
+                enum_str(phase),
+                if *all_passed {
+                    "green".to_string()
+                } else {
+                    format!("red: {}", failed_check_ids.join(", "))
+                }
+            ),
+            EventPayload::FailureClassified {
+                class,
+                evidence_excerpt,
+                ..
+            } => format!(
+                "{a}failed: {} — {}",
+                nox_core::classify::class_name(*class),
+                evidence_excerpt.lines().next().unwrap_or("")
+            ),
+            EventPayload::LadderAdvanced {
+                from_rung, to_rung, ..
+            } => {
+                format!("ladder R{from_rung} → R{to_rung}")
+            }
+            EventPayload::EdgeAdded {
+                other_id, reason, ..
+            } => {
+                format!("now waits for {other_id} ({reason})")
+            }
+            EventPayload::MergeFailed { reason, .. } => {
+                format!("{a}merge failed ({})", enum_str(reason))
+            }
+            EventPayload::MergeSucceeded { new_head, .. } => {
+                format!("{a}merged → {}", short(new_head))
+            }
+            EventPayload::TaskBlocked { reason } => {
+                format!(
+                    "blocked{}",
+                    reason
+                        .as_ref()
+                        .map(|r| format!(": {r}"))
+                        .unwrap_or_default()
+                )
+            }
+            EventPayload::TaskReady { reason: Some(r) } => format!("back to ready: {r}"),
+            _ => continue,
+        };
+        lines.push(Line::new(
+            json!({"type":"event","seq":e.seq,"kind":e.payload.kind_str(),"attempt":e.attempt,"text":human}),
+            format!("  #{} {human}", e.seq),
+        ));
+    }
+    let blockers: Vec<String> = t
+        .depends_on
+        .iter()
+        .filter(|d| {
+            state
+                .tasks
+                .get(*d)
+                .map(|x| x.status != TaskStatus::Done)
+                .unwrap_or(false)
+        })
+        .map(|d| format!("{d} ({})", enum_str(&state.tasks[d].status)))
+        .collect();
+    let advice = match t.status {
+        TaskStatus::NeedsHuman => format!(
+            "needs a human: fix the cause (see the last failure), then `nox retry {task}`, or `nox abandon {task}`"
+        ),
+        TaskStatus::Blocked => format!("blocked by {}; fix or abandon those first", blockers.join(", ")),
+        TaskStatus::Pending if !blockers.is_empty() => format!("waiting for {}", blockers.join(", ")),
+        TaskStatus::Done => "merged into the integration branch".into(),
+        _ => "in progress".into(),
+    };
+    if let Some((class, evidence)) = &t.last_failure {
+        lines.push(Line::new(
+            json!({"type":"last_failure","class":class,"evidence":evidence}),
+            format!("last failure ({class}):\n{}", evidence.trim()),
+        ));
+    }
+    lines.push(Line::new(
+        json!({"type":"advice","text":advice}),
+        advice.clone(),
+    ));
+    Report::new(EX_OK, lines)
+}
+
+/// `nox replay`: fold the event log from scratch twice; both folds must agree (I9) and raise no
+/// invariant violation.
+pub fn replay(root: &Path) -> Report {
+    let (_store, run_id, events) = match read_log(root) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let fold = || {
+        let mut s = State::new(run_id);
+        let mut cmds = Vec::new();
+        let mut violations = Vec::new();
+        for e in &events {
+            let (ns, c) = step(&s, e);
+            for cmd in &c {
+                if let Command::Notify { message, .. } = cmd {
+                    if message.starts_with("InvariantViolation") {
+                        violations.push(format!("#{}: {message}", e.seq));
+                    }
+                }
+            }
+            cmds.push(c);
+            s = ns;
+        }
+        (s, cmds, violations)
+    };
+    let (a, ca, violations) = fold();
+    let (b, cb, _) = fold();
+    let deterministic = a == b && ca == cb;
+    let recorded = events
+        .iter()
+        .filter(|e| matches!(e.payload, EventPayload::InvariantViolation { .. }))
+        .count();
+    let ok = deterministic && violations.is_empty() && recorded == 0;
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    for t in a.tasks.values() {
+        *by.entry(enum_str(&t.status)).or_default() += 1;
+    }
+    let counts: Vec<String> = by.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut lines = vec![Line::new(
+        json!({"type":"replay","run_id":run_id,"events":events.len(),"status":a.run.status,
+               "deterministic":deterministic,"invariant_violations":violations.len() + recorded,
+               "tasks":by,"integration_head":a.integration_head}),
+        format!(
+            "replayed {} event(s) of R{run_id}: {} ({}); deterministic: {}; invariant violations: {}",
+            events.len(),
+            enum_str(&a.run.status),
+            counts.join(" "),
+            if deterministic { "yes" } else { "NO" },
+            violations.len() + recorded
+        ),
+    )];
+    for v in violations {
+        lines.push(Line::new(
+            json!({"type":"violation","message":v}),
+            v.clone(),
+        ));
+    }
+    Report::new(if ok { EX_OK } else { EX_UNEXPECTED }, lines)
 }

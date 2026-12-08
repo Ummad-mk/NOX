@@ -10,7 +10,22 @@ use std::path::Path;
 /// Seed run `R<n>` with `plan` accepted on an integration branch from the project's `HEAD`.
 /// Returns the run id. The project must be a git repo with `.nox/` initialised.
 pub fn seed_run(root: &Path, goal: &str, plan: &Plan) -> Result<i64, String> {
+    seed_run_with(root, goal, plan, &[])
+}
+
+/// [`seed_run`] with design acceptance checks (run by the final acceptance).
+pub fn seed_run_with(
+    root: &Path,
+    goal: &str,
+    plan: &Plan,
+    acceptance: &[Acceptance],
+) -> Result<i64, String> {
     let mut store = open_project_store(root).map_err(|e| e.to_string())?;
+    let artifacts =
+        nox_store::ArtifactStore::new(root.join(".nox/artifacts")).map_err(|e| e.to_string())?;
+    let put = |v: serde_json::Value| artifacts.put(v.to_string().as_bytes(), "json").ok();
+    let design = put(serde_json::json!({ "acceptance": acceptance }));
+    let plan_json = put(serde_json::to_value(plan).map_err(|e| e.to_string())?);
     let run_id = store.max_run_id().map_err(|e| e.to_string())? + 1;
     let b = provision_branch(root, run_id, "HEAD").map_err(|e| e.to_string())?;
     let ts = nox_store::now_rfc3339_ms();
@@ -36,7 +51,7 @@ pub fn seed_run(root: &Path, goal: &str, plan: &Plan) -> Result<i64, String> {
             EventPayload::DesignReceived {
                 request_id: format!("R{run_id}-design-1"),
                 raw_artifact: None,
-                parsed_artifact: None,
+                parsed_artifact: design,
                 lint_errors: vec![],
             },
         ),
@@ -76,7 +91,7 @@ pub fn seed_run(root: &Path, goal: &str, plan: &Plan) -> Result<i64, String> {
             EventPayload::PlanReceived {
                 request_id: format!("R{run_id}-decompose-1"),
                 raw_artifact: None,
-                parsed_artifact: None,
+                parsed_artifact: plan_json.clone(),
                 lint_errors: vec![],
             },
         ),
@@ -100,7 +115,7 @@ pub fn seed_run(root: &Path, goal: &str, plan: &Plan) -> Result<i64, String> {
     batch.push((
         None,
         EventPayload::PlanAccepted {
-            plan_artifact: None,
+            plan_artifact: plan_json,
             task_count: plan.tasks.len() as u32,
             group_count: plan.groups.len() as u32,
         },

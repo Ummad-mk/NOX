@@ -98,3 +98,38 @@ fn not_git_repo_validation_exit_3() {
     assert_eq!(out.status.code(), Some(3), "validation failed exit 3");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn run_commands_without_a_run_are_usage_errors() {
+    let dir = scratch("norun");
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    let p = dir.to_str().unwrap();
+    assert!(nox()
+        .args(["--project", p, "init"])
+        .status()
+        .unwrap()
+        .success());
+    for args in [
+        vec!["replay"],
+        vec!["explain", "T1"],
+        vec!["retry", "T1"],
+        vec!["abandon", "T1"],
+        vec!["tasks"],
+    ] {
+        let out = nox()
+            .args(["--project", p, "--json"])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let v: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap())
+                .unwrap();
+        assert_eq!(v["code"], "NO_RUN", "{args:?}: {v}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

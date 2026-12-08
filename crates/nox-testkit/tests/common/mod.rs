@@ -66,9 +66,14 @@ pub fn project(name: &str, files: &[(&str, &str)]) -> Proj {
 impl Proj {
     /// `nox.toml` using the mock adapter; `extra` is appended verbatim.
     pub fn config(&self, max_parallel: u32, extra: &str) {
+        self.config_with(max_parallel, "", extra)
+    }
+
+    /// Like [`Proj::config`]; `parallel` adds lines to the `[parallel]` table.
+    pub fn config_with(&self, max_parallel: u32, parallel: &str, extra: &str) {
         let toml = format!(
             "[executor]\nadapter_cmd = [{:?}, \"--script\", {:?}]\ndefault_timeout_s = 30\n\n\
-             [parallel]\nmax_parallel_agents = {max_parallel}\nmax_parallel_checks = {max_parallel}\nmin_free_ram_mb = 0\n\n{extra}\n",
+             [parallel]\nmax_parallel_agents = {max_parallel}\nmax_parallel_checks = {max_parallel}\nmin_free_ram_mb = 0\n{parallel}\n\n{extra}\n",
             env!("CARGO_BIN_EXE_mock-adapter"),
             self.script.display().to_string(),
         );
@@ -79,6 +84,30 @@ impl Proj {
     pub fn script(&self, tasks: serde_json::Value) {
         let v = serde_json::json!({"log_file": self.log.display().to_string(), "tasks": tasks});
         std::fs::write(&self.script, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    }
+
+    /// Seed with explicit groups (`[(group id, task ids, integration checks)]`) and acceptance.
+    pub fn seed_plan(
+        &self,
+        tasks: Vec<TaskCard>,
+        groups: Vec<(&str, Vec<&str>, Vec<Check>)>,
+        acceptance: Vec<Acceptance>,
+    ) -> i64 {
+        let plan = Plan {
+            plan_version: 1,
+            design_version: 1,
+            tasks,
+            groups: groups
+                .into_iter()
+                .map(|(id, ids, checks)| TaskGroup {
+                    id: id.into(),
+                    name: id.into(),
+                    task_ids: ids.into_iter().map(String::from).collect(),
+                    integration_checks: checks,
+                })
+                .collect(),
+        };
+        nox_runtime::testing::seed_run_with(&self.dir, "scenario", &plan, &acceptance).unwrap()
     }
 
     pub fn seed(&self, tasks: Vec<TaskCard>) -> i64 {
@@ -210,3 +239,22 @@ pub fn writes(delay_ms: u64, files: &[(&str, &str)]) -> serde_json::Value {
 pub fn calls_of<'a>(calls: &'a [CallLog], task: &str) -> Vec<&'a CallLog> {
     calls.iter().filter(|c| c.task == task).collect()
 }
+
+/// A `sh -c <script>` command check (needs `sh` in `verification.allowed_programs`).
+pub fn sh_check(id: &str, script: &str) -> Check {
+    Check::Command {
+        id: id.into(),
+        tier: OracleTier::O1,
+        argv: vec!["sh".into(), "-c".into(), script.into()],
+        cwd: ".".into(),
+        timeout_s: 10,
+        expect: Expect {
+            exit_code: 0,
+            stdout_regex: None,
+            stderr_regex_absent: None,
+        },
+        env: None,
+    }
+}
+
+pub const ALLOW_SH: &str = "[verification]\nallowed_programs = [\"sh\"]\n";

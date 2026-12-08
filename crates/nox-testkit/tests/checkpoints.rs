@@ -1,0 +1,266 @@
+//! Phase 4a.7: checkpoints in a detached worktree, bisect to the culprit merge, integration reset
+//! (culprit reruns, later merges are re-queued), final acceptance, the run report, and the
+//! explain / retry / abandon / replay commands.
+
+mod common;
+use common::*;
+use nox_protocol::*;
+use serde_json::{json, Value};
+use std::process::Command;
+
+const CHILD_DIR: &str = "NOX_TEST_CHILD_DIR";
+
+/// Body of the child process for the crash test (see `failures.rs`).
+#[test]
+fn child_runner() {
+    let Ok(dir) = std::env::var(CHILD_DIR) else {
+        return;
+    };
+    let code = nox_runtime::exec::run(
+        std::path::Path::new(&dir),
+        &nox_runtime::exec::RunOpts { max_parallel: None },
+        false,
+        &mut |l| println!("{}", l.json),
+    );
+    std::process::exit(code);
+}
+
+fn of_type<'a>(lines: &'a [Value], ty: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|l| l["type"] == ty).collect()
+}
+
+/// T1's check reads T2's file, so T2 can pass its own checks and still break T1: only a
+/// checkpoint sees it. T2's second attempt is fine.
+fn culprit_project(name: &str) -> (Proj, i64) {
+    let p = project(name, &[]);
+    p.config_with(3, "checkpoint_every_merges = 3", ALLOW_SH);
+    p.script(json!({
+        "T1": [writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(400, &[("b.txt", "BROKEN\n")]), writes(50, &[("b.txt", "OK\n")])],
+        "T3": [writes(900, &[("c.txt", "c\n")])],
+    }));
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    t1.checks.push(sh_check(
+        "T1-reads-b",
+        "if grep -q BROKEN b.txt 2>/dev/null; then echo 'b.txt is BROKEN'; exit 1; fi",
+    ));
+    let run = p.seed(vec![
+        t1,
+        task("T2", &["b.txt"], &[]),
+        task("T3", &["c.txt"], &[]),
+    ]);
+    (p, run)
+}
+
+fn assert_culprit_run_finished(p: &Proj, run: i64, lines: &[Value]) {
+    let t = p.tasks();
+    assert_eq!(t["T2"].0, "done");
+    assert_eq!(t["T2"].1, 1, "the culprit's attempt counts");
+    assert_eq!(p.show(run, "b.txt").as_deref(), Some("OK\n"));
+    assert_eq!(p.show(run, "a.txt").as_deref(), Some("a\n"));
+    assert_eq!(p.show(run, "c.txt").as_deref(), Some("c\n"));
+    let subjects = git(&p.dir, &["log", "--format=%s", &p.integration_branch(run)]);
+    for task in ["T1", "T2", "T3"] {
+        let n = subjects
+            .lines()
+            .filter(|s| s.starts_with(&format!("nox: {task} ")))
+            .count();
+        assert_eq!(n, 1, "{task} in history {n} times\n{subjects}\n{lines:#?}");
+    }
+}
+
+#[test]
+fn red_checkpoint_bisects_resets_and_reruns_only_the_culprit() {
+    let (p, run) = culprit_project("bisect");
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let resets = of_type(&lines, "integration_reset");
+    assert_eq!(resets.len(), 1, "{lines:#?}");
+    assert_eq!(resets[0]["culprit"], "T2");
+    assert_eq!(resets[0]["requeued"], json!(["T3"]));
+    assert_culprit_run_finished(&p, run, &lines);
+    let t = p.tasks();
+    assert_eq!(t["T3"], ("done".into(), 0, 1), "re-queued, not re-run");
+    assert_eq!(t["T1"], ("done".into(), 0, 1));
+    let store = nox_runtime::Store::open_readonly(p.dir.join(".nox/nox.db")).unwrap();
+    let rows = store.merges(run).unwrap();
+    let order: Vec<&str> = rows.iter().map(|r| r.task_id.as_str()).collect();
+    assert_eq!(
+        order,
+        ["T1", "T3", "T2"],
+        "reset dropped T2 and T3, then both merged again"
+    );
+    assert!(
+        rows.iter().all(|r| r.checkpoint),
+        "final acceptance marks every merge"
+    );
+    // the bisect probed T2's merge and T1's merge, in throwaway worktrees
+    let events = store.events_since(run, 0, None).unwrap();
+    let steps = events
+        .iter()
+        .filter(|e| matches!(e.payload, EventPayload::BisectStep { .. }))
+        .count();
+    assert_eq!(steps, 2);
+    assert!(p.leftover_worktrees().iter().all(|w| w == "_integration"));
+    assert_eq!(nox_runtime::exec::replay(&p.dir).code, 0);
+}
+
+#[test]
+fn crash_right_after_the_reset_is_logged_finishes_the_reset_on_restart() {
+    let (p, run) = culprit_project("bisect-crash");
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child_runner", "--nocapture", "--test-threads=1"])
+        .env(CHILD_DIR, &p.dir)
+        .env(nox_runtime::planning::FAULT_ENV, "IntegrationReset")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(137));
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert_culprit_run_finished(&p, run, &lines);
+}
+
+#[test]
+fn completing_a_group_runs_a_checkpoint_and_frees_its_branches() {
+    let p = project("group", &[]);
+    p.config_with(2, "checkpoint_every_merges = 100", "");
+    p.script(json!({
+        "T1": [writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(50, &[("b.txt", "b\n")])],
+        "T3": [writes(1500, &[("c.txt", "c\n")])],
+    }));
+    let run = p.seed_plan(
+        vec![
+            task("T1", &["a.txt"], &[]),
+            task("T2", &["b.txt"], &[]),
+            task("T3", &["c.txt"], &["T1"]),
+        ],
+        vec![("G1", vec!["T1", "T2"], vec![]), ("G2", vec!["T3"], vec![])],
+        vec![],
+    );
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let started = of_type(&lines, "checkpoint_started");
+    // G1 completes mid-run; G2's last merge makes the run final, and final acceptance covers it
+    assert_eq!(started.len(), 2, "G1, final: {lines:#?}");
+    assert_eq!(started[0]["final"], false);
+    assert_eq!(started[0]["merges"], 2);
+    assert_eq!(started[1]["final"], true);
+    // once green, merged attempt branches are deleted
+    assert!(
+        nox_exec::attempt::leftover_branches(&p.dir, run).is_empty(),
+        "{:?}",
+        nox_exec::attempt::leftover_branches(&p.dir, run)
+    );
+}
+
+#[test]
+fn green_final_acceptance_finishes_and_writes_the_report() {
+    let p = project("final-ok", &[]);
+    p.config(2, ALLOW_SH);
+    p.script(json!({"T1": [writes(20, &[("a.txt", "a\n")])]}));
+    let run = p.seed_plan(
+        vec![task("T1", &["a.txt"], &[])],
+        vec![("G1", vec!["T1"], vec![])],
+        vec![Acceptance {
+            id: "A1".into(),
+            description: "a.txt exists".into(),
+            argv: vec!["sh".into(), "-c".into(), "test -f a.txt".into()],
+            timeout_s: 10,
+        }],
+    );
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert!(of_type(&lines, "checkpoint_passed")
+        .iter()
+        .any(|l| l["final"] == true));
+    let report = of_type(&lines, "report");
+    assert_eq!(report[0]["path"], format!(".nox/reports/R{run}.md"));
+    let md = std::fs::read_to_string(p.dir.join(format!(".nox/reports/R{run}.md"))).unwrap();
+    assert!(md.contains("finished"), "{md}");
+    assert!(md.contains("| T1 | done | 0 / 1 |"), "{md}");
+    assert!(
+        md.contains(&format!("git merge --ff-only nox/R{run}/integration")),
+        "{md}"
+    );
+    assert_eq!(git(&p.dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+}
+
+#[test]
+fn red_final_acceptance_with_no_culprit_needs_a_human() {
+    let p = project("final-red", &[]);
+    p.config(2, ALLOW_SH);
+    p.script(json!({"T1": [writes(20, &[("a.txt", "a\n")])]}));
+    let run = p.seed_plan(
+        vec![task("T1", &["a.txt"], &[])],
+        vec![("G1", vec!["T1"], vec![])],
+        vec![Acceptance {
+            id: "A1".into(),
+            description: "never satisfied".into(),
+            argv: vec!["sh".into(), "-c".into(), "test -f never.txt".into()],
+            timeout_s: 10,
+        }],
+    );
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 4, "{lines:#?}");
+    let failed = of_type(&lines, "checkpoint_failed");
+    assert!(failed[0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("final acceptance failed"));
+    let md = std::fs::read_to_string(p.dir.join(format!(".nox/reports/R{run}.md"))).unwrap();
+    assert!(md.contains("final acceptance failed"), "{md}");
+}
+
+#[test]
+fn explain_then_retry_or_abandon_a_task_that_needs_a_human() {
+    let p = project("retry", &[]);
+    p.config(2, "[limits]\nmax_attempts_per_task = 1\n");
+    p.script(json!({
+        "T1": [{"delay_ms": 10, "summary": "could not find the module"}, writes(10, &[("a.txt", "a\n")])],
+        "T2": [writes(10, &[("b.txt", "b\n")])],
+        "T3": [{"delay_ms": 10, "summary": "nope"}],
+    }));
+    p.seed(vec![
+        task("T1", &["a.txt"], &[]),
+        task("T2", &["b.txt"], &["T1"]),
+        task("T3", &["c.txt"], &[]),
+    ]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 4, "{lines:#?}");
+    let t = p.tasks();
+    assert_eq!(t["T1"].0, "needs_human");
+    assert_eq!(t["T2"].0, "blocked");
+
+    let r = nox_runtime::exec::explain(&p.dir, "T1");
+    assert_eq!(r.code, 0);
+    let text: Vec<String> = r.lines.iter().map(|l| l.human.clone()).collect();
+    let all = text.join("\n");
+    assert!(all.contains("needs_human"), "{all}");
+    assert!(all.contains("EDIT_APPLY_FAILED"), "{all}");
+    assert!(all.contains("nox retry T1"), "{all}");
+    let r = nox_runtime::exec::explain(&p.dir, "T2");
+    assert!(
+        r.lines.last().unwrap().human.contains("T1"),
+        "{:?}",
+        r.lines
+    );
+
+    assert_eq!(nox_runtime::exec::task_command(&p.dir, "T3", false).code, 0);
+    assert_eq!(nox_runtime::exec::task_command(&p.dir, "T1", true).code, 0);
+    // retrying a finished task is refused
+    assert_eq!(nox_runtime::exec::task_command(&p.dir, "T3", true).code, 0);
+    assert_eq!(nox_runtime::exec::task_command(&p.dir, "T3", false).code, 0);
+    let (code, lines) = p.run(None);
+    // T3 was retried then abandoned again; T1 and its dependent T2 now merge
+    assert_eq!(code, 0, "{lines:#?}");
+    let t = p.tasks();
+    assert_eq!(t["T1"].0, "done");
+    assert_eq!(t["T2"].0, "done");
+    assert_eq!(t["T3"].0, "abandoned");
+    let r = nox_runtime::exec::task_command(&p.dir, "T1", true);
+    assert_eq!(r.code, 2, "done tasks cannot be retried");
+    let r = nox_runtime::exec::replay(&p.dir);
+    assert_eq!(r.code, 0, "{:?}", r.lines[0].json);
+    assert_eq!(r.lines[0].json["deterministic"], true);
+}
