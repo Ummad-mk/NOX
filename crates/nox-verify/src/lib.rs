@@ -114,8 +114,13 @@ fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
             }
             let result = run_timeout(cmd, timeout);
             let duration_ms = start.elapsed().as_millis() as u64;
-            let (code, output, timed_out, spawn_failed) = result;
-            let _ = spawn_failed;
+            let (code, mut output, timed_out, spawn_failed) = result;
+            if spawn_failed && output.trim().is_empty() {
+                output = format!(
+                    "cannot run `{}`: program not found or not executable",
+                    argv[0]
+                );
+            }
             // flaky rerun
             let base_status = classify_cmd(
                 timed_out,

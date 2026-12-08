@@ -1468,6 +1468,21 @@ impl Engine<'_> {
                 );
             }
         }
+        // and branches nothing needs any more: e.g. a crash right after `IntegrationReset` was
+        // logged loses the discards the reset implies
+        let keep_branches: BTreeSet<&str> = self
+            .state
+            .tasks
+            .values()
+            .filter_map(|t| t.in_flight.as_ref().map(|a| a.branch.as_str()))
+            .chain(self.state.merge_queue.iter().map(|m| m.branch.as_str()))
+            .chain(self.state.merged.iter().map(|m| m.branch.as_str()))
+            .collect();
+        let stale: Vec<String> = attempt::leftover_branches(&self.root, self.run_id)
+            .into_iter()
+            .filter(|b| !keep_branches.contains(b.as_str()))
+            .collect();
+        attempt::delete_branches(&self.root, &stale);
         if recovered > 0 {
             self.line(
                 json!({"type":"recovered","run_id":self.run_id,"tasks":recovered}),
@@ -2361,6 +2376,33 @@ pub fn explain(root: &Path, task: &str) -> Report {
     Report::new(EX_OK, lines)
 }
 
+/// All invariants for the latest run: the log checks (`nox_core::invariants`: I1–I4, I8, I9 and
+/// reducer violations) plus I10 once the run has finished (no attempt worktree or branch left).
+pub fn check_invariants(root: &Path) -> Result<(i64, Vec<String>), Report> {
+    let (_store, run_id, events) = read_log(root)?;
+    let cfg = Config::load_project(root).unwrap_or_default();
+    let mut initial = State::new(run_id);
+    initial.config = core_config(&cfg, &backends::resolve(&cfg));
+    let mut out: Vec<String> = nox_core::invariants::check(&initial, &events)
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    let finished = events
+        .iter()
+        .any(|e| matches!(e.payload, EventPayload::RunFinished { .. }));
+    if finished {
+        let wts = nox_exec::attempt::leftover_worktrees(root);
+        if !wts.is_empty() {
+            out.push(format!("I10: worktrees left: {}", wts.join(", ")));
+        }
+        let brs = nox_exec::attempt::leftover_branches(root, run_id);
+        if !brs.is_empty() {
+            out.push(format!("I10: branches left: {}", brs.join(", ")));
+        }
+    }
+    Ok((run_id, out))
+}
+
 /// `nox replay`: fold the event log from scratch twice; both folds must agree (I9) and raise no
 /// invariant violation.
 pub fn replay(root: &Path) -> Report {
@@ -2393,7 +2435,9 @@ pub fn replay(root: &Path) -> Report {
         .iter()
         .filter(|e| matches!(e.payload, EventPayload::InvariantViolation { .. }))
         .count();
-    let ok = deterministic && violations.is_empty() && recorded == 0;
+    let checked = check_invariants(root).map(|(_, v)| v).unwrap_or_default();
+    // the checker includes recorded and fold-time reducer violations and determinism (I9)
+    let ok = deterministic && violations.is_empty() && recorded == 0 && checked.is_empty();
     let mut by: BTreeMap<String, usize> = BTreeMap::new();
     for t in a.tasks.values() {
         *by.entry(enum_str(&t.status)).or_default() += 1;
@@ -2401,7 +2445,7 @@ pub fn replay(root: &Path) -> Report {
     let counts: Vec<String> = by.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mut lines = vec![Line::new(
         json!({"type":"replay","run_id":run_id,"events":events.len(),"status":a.run.status,
-               "deterministic":deterministic,"invariant_violations":violations.len() + recorded,
+               "deterministic":deterministic,"invariant_violations":checked.len(),
                "tasks":by,"integration_head":a.integration_head}),
         format!(
             "replayed {} event(s) of R{run_id}: {} ({}); deterministic: {}; invariant violations: {}",
@@ -2409,10 +2453,10 @@ pub fn replay(root: &Path) -> Report {
             enum_str(&a.run.status),
             counts.join(" "),
             if deterministic { "yes" } else { "NO" },
-            violations.len() + recorded
+            checked.len()
         ),
     )];
-    for v in violations {
+    for v in &checked {
         lines.push(Line::new(
             json!({"type":"violation","message":v}),
             v.clone(),

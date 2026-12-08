@@ -142,7 +142,19 @@ impl Proj {
             resume,
             &mut |l| lines.push(l.json.clone()),
         );
+        self.assert_invariants();
         (code, lines)
+    }
+
+    /// Spec 8.12 invariants over the log so far (I10 once the run has finished), and P15:
+    /// `nox replay` of the log gives identical commands.
+    pub fn assert_invariants(&self) {
+        if let Ok((_, v)) = nox_runtime::exec::check_invariants(&self.dir) {
+            assert!(v.is_empty(), "invariant violations:\n{}", v.join("\n"));
+            let r = nox_runtime::exec::replay(&self.dir);
+            let text: Vec<String> = r.lines.iter().map(|l| l.human.clone()).collect();
+            assert_eq!(r.code, 0, "replay:\n{}", text.join("\n"));
+        }
     }
 
     pub fn calls(&self) -> Vec<CallLog> {
