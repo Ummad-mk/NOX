@@ -3,6 +3,7 @@
 Unresolved items; safe defaults chosen meanwhile. Format: `- YYYY-MM-DD — question — safe default.`
 
 - 2026-12-03 — License owner not specified; defaulted to MIT ("NOX contributors"). Owner to confirm or replace.
+  - **RESOLVED 2026-12-03:** superseded by the license conflict entry below; the project is AGPL-3.0 (`LICENSE`, `license = "AGPL-3.0-only"`).
 - 2026-12-03 — Typos in spec §1.1 ("writae toa `OPEN_QUESTIONS.md`"): file name `OPEN_QUESTIONS.md` used.
 - 2026-12-03 — Phase 9/10 headings not visible in provided Part 3 text (ends at Phase 8); inferred Phase 9 = TUI, Phase 10 = benchmarks. Confirm against full spec; **re-paste tail + Appendix A** (referenced §A.1/A.3/A.4, `prompts/planner_*_v1.md`, `tests_repair`, mock-adapter scripting, `py-mini` §A.3) so `docs/SPEC.md` can be completed. `docs/SPEC.md` currently copies provided text verbatim + provenance note.
 - 2026-12-03 — **F4** Ollama mechanics VERIFIED (v0.40.17, routes, `OLLAMA_NUM_PARALLEL`/`OLLAMA_MAX_LOADED_MODELS`, JSON-schema `format` in help) but functional generation on this 16 GB host **blocked by RAM** (real OOM output captured); `OLLAMA_NUM_PARALLEL`/`OLLAMA_MAX_LOADED_MODELS` effect not re-tested (service running). 
