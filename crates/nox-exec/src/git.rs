@@ -36,10 +36,12 @@ pub enum GitError {
 }
 
 /// Run `git -C <dir> <args...>`. No shell. Returns typed result (does NOT error on nonzero; inspect `exit_code`).
+/// `core.quotePath=false` keeps non-ASCII paths as plain UTF-8 instead of quoted octal escapes,
+/// so paths from `diff`, `ls-files` and `status` match the task's globs.
 pub fn run(dir: &Path, args: &[&str]) -> std::io::Result<GitOut> {
     let out = nox_protocol::spawn::output(
         Command::new("git")
-            .arg("-C")
+            .args(["-c", "core.quotePath=false", "-C"])
             .arg(plain_path(dir))
             .args(args),
     )?;

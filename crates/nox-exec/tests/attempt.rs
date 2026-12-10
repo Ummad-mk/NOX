@@ -95,6 +95,18 @@ fn rename_out_of_jail_and_symlinks_are_violations() {
 }
 
 #[test]
+fn non_ascii_paths_are_not_quoted() {
+    let root = repo("utf8");
+    let base = head(&root);
+    let wt = attempt::create_worktree(&root, 1, "T1", 1, &base).unwrap();
+    std::fs::write(wt.path.join("src/fran\u{e7}ais.py"), "x = 1\n").unwrap();
+    attempt::commit_attempt(&wt.path, "T1", 1).unwrap().unwrap();
+    let d = attempt::compute_diff(&wt.path, &base).unwrap();
+    assert_eq!(d.files_changed, vec!["src/fran\u{e7}ais.py"]);
+    assert!(attempt::write_jail(&d, &["src/**".into()]).is_empty());
+}
+
+#[test]
 fn create_worktree_is_idempotent_after_crash() {
     let root = repo("idem");
     let base = head(&root);
