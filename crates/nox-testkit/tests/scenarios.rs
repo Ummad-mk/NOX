@@ -166,14 +166,18 @@ fn s04_boundary_violation() {
 fn s12_flaky_check() {
     let p = project("s12", &[]);
     p.config(1, ALLOW_SH);
-    let marker = p.dir.join(".nox/flaky-marker");
+    // quoted, `/` only: on Windows the temp path has spaces and `\` would be shell escapes
+    let marker = nox_protocol::spawn::plain_path(&p.dir.join(".nox/flaky-marker"))
+        .display()
+        .to_string()
+        .replace('\\', "/");
     p.script(json!({"T1": [writes(10, &[("a.txt", "a\n")])]}));
     let mut t1 = task("T1", &["a.txt"], &[]);
     t1.checks.push(sh_check(
         "T1-flaky",
         &format!(
-            "if [ -f {m} ]; then exit 0; else touch {m}; echo 'transient failure'; exit 1; fi",
-            m = marker.display()
+            "if [ -f '{m}' ]; then exit 0; else touch '{m}'; echo 'transient failure'; exit 1; fi",
+            m = marker
         ),
     ));
     let run = p.seed(vec![t1]);
