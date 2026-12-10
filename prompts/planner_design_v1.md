@@ -1,4 +1,4 @@
-﻿<!-- planner_design_v1. NOT the verbatim spec Appendix A (not provided; see OPEN_QUESTIONS.md).
+<!-- planner_design_v1. NOT the verbatim spec Appendix A (not provided; see OPEN_QUESTIONS.md).
      NOX appends a <project_state> block and the JSON Schema generated from the Rust `Design` type. -->
 # NOX planner request: design
 

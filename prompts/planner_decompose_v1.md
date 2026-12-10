@@ -1,4 +1,4 @@
-﻿<!-- planner_decompose_v1. NOT the verbatim spec Appendix A (not provided; see OPEN_QUESTIONS.md).
+<!-- planner_decompose_v1. NOT the verbatim spec Appendix A (not provided; see OPEN_QUESTIONS.md).
      NOX appends the approved design, the limits, and the JSON Schema generated from the Rust `Plan` type. -->
 # NOX planner request: decompose
 
