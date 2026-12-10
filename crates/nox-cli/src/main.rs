@@ -412,8 +412,27 @@ fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
         detail: "rusqlite bundled + FTS5 (F2)".into(),
     });
 
+    // nox.toml loads; a broken one is FAIL, and the rows below then check the defaults
+    let cfg = match Config::load_project(project) {
+        Ok(cfg) => {
+            checks.push(Check {
+                name: "config",
+                status: "PASS",
+                detail: "nox.toml loads".into(),
+            });
+            cfg
+        }
+        Err(e) => {
+            checks.push(Check {
+                name: "config",
+                status: "FAIL",
+                detail: format!("{e} (the checks below use the defaults)"),
+            });
+            Config::default()
+        }
+    };
+
     // free RAM >= min_free_ram_mb
-    let cfg = Config::load_project(project).unwrap_or_default();
     let free = nox_runtime::free_ram_mb();
     let min = cfg.parallel.min_free_ram_mb;
     checks.push(Check {

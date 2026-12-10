@@ -24,6 +24,47 @@ fn version_and_no_run_status() {
 }
 
 #[test]
+fn doctor_fails_on_a_nox_toml_that_does_not_load() {
+    let dir = scratch("doctor-cfg");
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    let p = dir.to_str().unwrap();
+    assert!(nox()
+        .args(["--project", p, "init"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let doctor = |json: bool| {
+        let mut args = vec!["--project", p, "doctor"];
+        if json {
+            args.insert(2, "--json");
+        }
+        nox().args(&args).output().unwrap()
+    };
+    let config_row = |out: &std::process::Output| {
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "config")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(config_row(&doctor(true))["status"], "PASS");
+    std::fs::write(dir.join("nox.toml"), "[parallel\nmax_parallel_agents = 2\n").unwrap();
+    let out = doctor(true);
+    let row = config_row(&out);
+    assert_eq!(row["status"], "FAIL", "{row}");
+    assert!(!out.status.success());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn init_creates_structure_and_gitignore() {
     let dir = scratch("init");
     // make it a git repo
