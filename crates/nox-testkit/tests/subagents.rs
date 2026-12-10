@@ -331,7 +331,15 @@ fn git_source_is_pinned_by_the_lock_and_sync_reports_changes() {
     git(&up, &["init", "-q", "-b", "main"]);
     let c1 = commit_all(&up, "v1");
     git(&up, &["tag", "v1"]);
-    let url = format!("file://{}", up.display());
+    // file:///C:/x on Windows (no `\\?\`, no backslashes: they are TOML escapes), file:///x elsewhere
+    let path = nox_protocol::spawn::plain_path(&up)
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let url = format!(
+        "file://{}{path}",
+        if path.starts_with('/') { "" } else { "/" }
+    );
     p.config(1, &format!("[subagents]\nsource = \"{url}\"\n"));
 
     let s = sync_line(&subagents::command(
