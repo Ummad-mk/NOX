@@ -136,6 +136,30 @@ fn crash_is_reported_with_stderr() {
     assert!(out.is_infra());
 }
 
+/// A chatty adapter: the crash message comes after more stderr than NOX keeps (256 KB).
+#[test]
+fn crash_tail_is_the_end_of_a_long_stderr() {
+    let d = tmp("crash-noise");
+    let mut h = host(
+        &d,
+        serde_json::json!({"tasks":{"T1":[{"crash":true,"stderr_noise":600_000}]}}),
+    );
+    let out = h.run_task(
+        &params(&d, "T1", 1),
+        limits(5000),
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    match &out {
+        RunOutcome::Crashed { stderr_tail } => assert!(
+            stderr_tail.contains("scripted crash"),
+            "{}",
+            &stderr_tail[stderr_tail.len().saturating_sub(200)..]
+        ),
+        o => panic!("{o:?}"),
+    }
+}
+
 #[test]
 fn hang_times_out_and_kills_the_tree() {
     let d = tmp("hang");
