@@ -102,6 +102,9 @@ impl Opts {
             ),
             None => None,
         };
+        if exec.as_ref().is_some_and(|e| e.is_empty()) {
+            return Err("--exec must name a program".into());
+        }
         if profile == Profile::Custom && exec.is_none() {
             return Err("profile `custom` needs --exec '<json array>'".into());
         }
@@ -373,6 +376,14 @@ fn run_task(
         }
         send(out, json!({"jsonrpc":"2.0","id":id,"error":error}))
     };
+    // `["{agent}"]` with no subagent expands to nothing
+    if argv.is_empty() {
+        let _ = std::fs::remove_file(&prompt_file);
+        return fail(
+            rpc_error::INTERNAL_ADAPTER_ERROR,
+            "the command line expanded to nothing",
+        );
+    }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(workdir)

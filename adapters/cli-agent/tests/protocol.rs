@@ -290,6 +290,12 @@ fn custom_profile_without_exec_is_a_usage_error() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+    let out = Command::new(env!("CARGO_BIN_EXE_nox-cli-agent"))
+        .args(["--profile", "custom", "--exec", "[]"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "empty --exec");
 }
 
 #[test]
