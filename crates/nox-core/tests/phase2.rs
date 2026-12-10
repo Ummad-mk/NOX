@@ -96,14 +96,21 @@ fn no_dispatch_before_deps_done() {
     s.tasks.insert("T1".into(), a);
     s.tasks.insert("T2".into(), b);
     s.router_decisions.insert("T2".into(), "m".into());
-    // T2 ready but dep T1 not done -> schedule::tick must not dispatch T2
-    let cmds = nox_core::schedule::tick(&s, &"2026-12-03T00:00:00.000Z".into());
-    assert!(
-        !cmds
+    // room for a second agent and a chosen model, so only the dependency can hold T2 back
+    s.config.max_parallel_agents = 2;
+    s.run.dynamic_cap = 2;
+    s.tasks.get_mut("T2").unwrap().model_id = Some("m".into());
+    let dispatches_t2 = |s: &State| {
+        nox_core::schedule::tick(s, &"2026-12-03T00:00:00.000Z".into())
             .iter()
-            .any(|c| matches!(c, Command::DispatchTask { task_id, .. } if task_id == "T2")),
-        "{cmds:?}"
-    );
+            .any(|c| matches!(c, Command::DispatchTask { task_id, .. } if task_id == "T2"))
+    };
+    // T2 ready but dep T1 not done -> schedule::tick must not dispatch T2
+    assert!(!dispatches_t2(&s));
+    // control: once T1 is done the same state does dispatch T2
+    let mut done = s.clone();
+    done.tasks.get_mut("T1").unwrap().status = TaskStatus::Done;
+    assert!(dispatches_t2(&done));
     // explicit invalid TaskDispatched event also blocked
     let (s2, _c) = step(&s, &{
         let mut e = ev(
@@ -166,10 +173,11 @@ fn ladder_termination_property() {
                 panic!("ladder did not terminate for {class:?}");
             }
         }
+        // I7: a task never gets more counted attempts than its budget
         assert!(
-            st.attempts_counted <= cfg.max_attempts_per_task.max(1)
-                || st.attempts_counted >= cfg.max_attempts_per_task,
-            "{class:?}"
+            st.attempts_counted <= cfg.max_attempts_per_task,
+            "{class:?}: {} counted attempts",
+            st.attempts_counted
         );
     }
 }
