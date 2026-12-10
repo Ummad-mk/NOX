@@ -10,9 +10,11 @@ name = "nox-cli-agent"
 path = "src/main.rs"
 
 [dependencies]
-libc = "0.2.191"
 nox-protocol = { version = "0.1.0", path = "../../crates/nox-protocol" }
 serde_json = "1.0.154"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 [dev-dependencies]
 nox-runtime = { version = "0.1.0", path = "../../crates/nox-runtime" }

@@ -290,11 +290,26 @@ fn send(out: &Out, v: Value) {
     let _ = o.flush();
 }
 
-fn kill_group(pgid: i32, sig: i32) {
-    if pgid > 0 {
-        unsafe {
-            libc::kill(-pgid, sig);
-        }
+/// Stop the agent and everything it started. Unix: signal its process group (SIGTERM, or
+/// SIGKILL when `force`). Windows has no group signals, so `taskkill /T /F` kills the tree
+/// either way (F7).
+fn kill_group(pgid: i32, force: bool) {
+    if pgid <= 0 {
+        return;
+    }
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-pgid, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+    #[cfg(windows)]
+    {
+        let _ = force;
+        let _ = nox_protocol::spawn::quiet_status(Command::new("taskkill").args([
+            "/PID",
+            &pgid.to_string(),
+            "/T",
+            "/F",
+        ]));
     }
 }
 
@@ -353,6 +368,7 @@ fn run_task(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
@@ -474,11 +490,11 @@ pub fn main_with_args(args: &[String]) -> i32 {
             "cancel" => {
                 cancel.store(true, Ordering::SeqCst);
                 let g = pgid.load(Ordering::SeqCst);
-                kill_group(g, libc::SIGTERM);
+                kill_group(g, false);
                 let pg = pgid.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
-                    kill_group(pg.load(Ordering::SeqCst), libc::SIGKILL);
+                    kill_group(pg.load(Ordering::SeqCst), true);
                 });
                 send(
                     &out,
@@ -486,7 +502,7 @@ pub fn main_with_args(args: &[String]) -> i32 {
                 );
             }
             "shutdown" => {
-                kill_group(pgid.load(Ordering::SeqCst), libc::SIGKILL);
+                kill_group(pgid.load(Ordering::SeqCst), true);
                 send(&out, json!({"jsonrpc":"2.0","id":id,"result":null}));
                 break;
             }
