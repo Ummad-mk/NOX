@@ -13,6 +13,13 @@ fn repo(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
     git::init(&dir, "main").unwrap();
+    // the asserts read checked-out files byte for byte: a global core.autocrlf would turn them CRLF
+    let st = std::process::Command::new("git")
+        .args(["config", "core.autocrlf", "false"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(st.success());
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/a.py"), "a = 1\n").unwrap();
     std::fs::write(dir.join("src/b.py"), "b = 1\n").unwrap();
