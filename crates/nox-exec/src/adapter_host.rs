@@ -119,6 +119,7 @@ pub struct AdapterHost {
     rx: Receiver<Incoming>,
     next_id: u64,
     stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: Option<std::thread::JoinHandle<()>>,
     pub info: InitializeResult,
 }
 
@@ -176,15 +177,19 @@ impl AdapterHost {
         });
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let sink = stderr.clone();
-        std::thread::spawn(move || {
+        let stderr_reader = std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while let Ok(n) = stderr_pipe.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
                 let mut s = sink.lock().unwrap();
-                let room = STDERR_CAP.saturating_sub(s.len());
-                s.extend_from_slice(&buf[..n.min(room)]);
+                s.extend_from_slice(&buf[..n]);
+                // keep the newest output: the end of stderr is where a crash explains itself
+                if s.len() > 2 * STDERR_CAP {
+                    let excess = s.len() - STDERR_CAP;
+                    s.drain(..excess);
+                }
             }
         });
 
@@ -194,6 +199,7 @@ impl AdapterHost {
             rx,
             next_id: 1,
             stderr,
+            stderr_reader: Some(stderr_reader),
             info: InitializeResult {
                 protocol_version: String::new(),
                 name: String::new(),
@@ -392,6 +398,13 @@ impl AdapterHost {
     }
 
     pub fn stderr_tail(&self) -> String {
+        // after a crash the reader may still be draining the pipe: give it a moment to finish
+        if let Some(r) = &self.stderr_reader {
+            let until = Instant::now() + Duration::from_millis(500);
+            while !r.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let s = self.stderr.lock().unwrap();
         let start = s.len().saturating_sub(4000);
         String::from_utf8_lossy(&s[start..]).into_owned()
