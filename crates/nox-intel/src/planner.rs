@@ -231,7 +231,8 @@ pub const REPAIR_NO_JSON: &str = "Return ONLY the JSON object in one ```json cod
 /// (e) if still none → `NO_JSON_FOUND` (repair prompt [`REPAIR_NO_JSON`]). (f) storing the raw reply is
 /// the caller's job. Blocks nested inside other fences are searched after all top-level blocks.
 pub fn extract_json(reply: &str) -> Result<serde_json::Value, NoJsonFound> {
-    let reply = reply.replace("\r\n", "\n");
+    // Windows editors and PowerShell 5.1 save UTF-8 with a BOM; it would hide the first fence
+    let reply = reply.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut pending = vec![reply.clone()];
     while !pending.is_empty() {
         let mut nested = Vec::new();
@@ -525,6 +526,9 @@ mod tests {
         assert_eq!(a("```json\n{\"a\":12}"), 12);
         // 13 indented fence
         assert_eq!(a("  ```json\n  {\"a\":13}\n  ```"), 13);
+        // 14 reply file saved with a UTF-8 BOM (fenced and bare)
+        assert_eq!(a("\u{feff}```json\n{\"a\":14}\n```"), 14);
+        assert_eq!(a("\u{feff}{\"a\":15}"), 15);
     }
 
     #[test]
