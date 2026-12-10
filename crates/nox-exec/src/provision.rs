@@ -163,6 +163,16 @@ pub fn commit_scaffold(
     design: &Design,
 ) -> Result<ScaffoldCommit, ProvisionError> {
     let planned = scaffold_files(design);
+    // design::validate rejects these too; this write is the last line of defense
+    if let Some((bad, _)) = planned
+        .iter()
+        .find(|(p, _)| !nox_core::design::inside_project(p))
+    {
+        return Err(ProvisionError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("scaffold path `{bad}` leaves the worktree"),
+        )));
+    }
     let files: Vec<String> = planned.iter().map(|(p, _)| p.clone()).collect();
 
     let head_subject = git::run(worktree, &["log", "-1", "--format=%s"])

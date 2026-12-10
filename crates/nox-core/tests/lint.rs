@@ -130,6 +130,17 @@ fn d_rules_each_failing_fixture() {
         content: "def test_x():\n    raise NotImplementedError".into(),
     });
     assert!(has(&d, "D9"), "D9 test marker");
+    for evil in [
+        "../outside.py",
+        "/etc/x.py",
+        "C:/x.py",
+        "a/../../x.py",
+        "..\\x.py",
+    ] {
+        let mut d = valid_design();
+        d.layout.push(evil.into());
+        assert!(has(&d, "D9"), "D9 layout path {evil}");
+    }
     // D10 impacted_test_argv
     let mut d = valid_design();
     d.tech.impacted_test_argv = Some(vec!["pytest".into()]);

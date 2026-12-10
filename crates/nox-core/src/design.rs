@@ -51,6 +51,13 @@ pub fn is_contract_id(s: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A relative path that stays inside the project: not absolute, no drive (`C:`), no `..`.
+/// The scaffold writes layout files, and a planner reply must not reach outside the worktree.
+pub fn inside_project(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    !p.is_empty() && !p.starts_with('/') && !p.contains(':') && p.split('/').all(|c| c != "..")
+}
+
 pub fn path_under(path: &str, prefix: &str) -> bool {
     let p = norm_path(path);
     let pre = norm_path(prefix);
@@ -189,7 +196,12 @@ pub fn validate(d: &Design, allowed_programs: &[String]) -> Vec<LintError> {
         }
     }
 
-    // D9 stubs + test_files in layout; stub markers
+    // D9 stubs + test_files in layout; stub markers; layout stays inside the project
+    for p in &d.layout {
+        if !inside_project(p) {
+            err("D9", format!("layout path `{p}` leaves the project"));
+        }
+    }
     for s in &d.stubs {
         if !layout_norm.contains(&norm_path(&s.path)) {
             err("D9", format!("stub `{}` not in layout", s.path));
