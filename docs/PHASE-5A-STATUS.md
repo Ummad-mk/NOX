@@ -1,6 +1,6 @@
 # Phase 5-A status
 
-Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green. `main` is never touched.
+Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
 **As of 2026-12-10:** **5a.1–5a.6** are merged into `main` (PR #5 for 5a.6). **5a.7–5a.13** are not started.
 
