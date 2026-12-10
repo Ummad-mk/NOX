@@ -283,6 +283,13 @@ fn dry_run_matches_golden() {
     assert_eq!(v["type"], "plan");
     assert_eq!(v["parallel_start"], serde_json::json!(["T1", "T2"]));
     assert_eq!(v["plan"]["tasks"].as_array().unwrap().len(), 3);
+
+    // read-only: it works while another process holds the writer lock (a live `nox run`)
+    let writer = nox_runtime::Store::open_writer(dir.join(".nox/nox.db")).unwrap();
+    let o = nox(&dir, &["plan", "--dry-run"]);
+    expect(&o, 0);
+    assert_eq!(stdout(&o), golden);
+    drop(writer);
     std::fs::remove_dir_all(&dir).ok();
 }
 
