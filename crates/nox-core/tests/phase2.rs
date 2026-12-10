@@ -420,3 +420,21 @@ fn retry_gives_a_fresh_ladder_budget() {
         nox_core::ladder::for_task(t, FailureClass::Timeout, "sig", 6).expect("counted");
     assert_eq!(rung, 1);
 }
+
+#[test]
+fn retry_during_final_acceptance_reopens_the_run() {
+    let mut s = State::new(1);
+    s.run.status = RunStatus::Finalizing;
+    let mut done = TaskState::new("T1", TaskKind::Implement, "x", 1, vec![]);
+    done.status = TaskStatus::Done;
+    let mut gave_up = TaskState::new("T2", TaskKind::Implement, "x", 1, vec![]);
+    gave_up.status = TaskStatus::Abandoned;
+    s.tasks.insert("T1".into(), done);
+    s.tasks.insert("T2".into(), gave_up);
+    let (s2, _) = step(&s, &user(1, UserCommandName::Retry, Some("T2")));
+    assert_eq!(s2.run.status, RunStatus::Running);
+    assert!(!s2.tasks["T2"].status.is_terminal());
+    // retrying a task that cannot be retried leaves final acceptance alone
+    let (s3, _) = step(&s, &user(1, UserCommandName::Retry, Some("T1")));
+    assert_eq!(s3.run.status, RunStatus::Finalizing);
+}

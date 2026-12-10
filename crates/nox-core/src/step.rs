@@ -165,6 +165,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 UserCommandName::Approve => {}
                 UserCommandName::Reject => {}
                 UserCommandName::Retry => {
+                    let mut reset = false;
                     if let Some(t) = target.and_then(|id| s.tasks.get_mut(&id)) {
                         if matches!(
                             t.status,
@@ -179,11 +180,16 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                             // failure straight back to needs_human
                             t.class_counts.clear();
                             t.conflict_requeues = 0;
+                            reset = true;
                         }
                     }
                     schedule::propagate_blocked(&mut s);
                     schedule::promote_ready(&mut s);
-                    if s.run.status == RunStatus::Failed {
+                    // during final acceptance too: else a green final check finishes the run
+                    // while the retried task never ran
+                    if s.run.status == RunStatus::Failed
+                        || (reset && s.run.status == RunStatus::Finalizing)
+                    {
                         s.run.status = RunStatus::Running;
                     }
                 }
