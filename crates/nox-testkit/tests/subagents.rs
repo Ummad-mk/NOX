@@ -249,6 +249,22 @@ fn future_layouts_are_accepted() {
     assert_eq!(c.skill("sql-style").unwrap().body, "Use CTEs.");
     let _ = std::fs::remove_dir_all(&d);
 
+    // a skill name is used as a directory name, so it can never be a path
+    let evil = std::env::temp_dir().join(format!("nox-5a-evil-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&evil);
+    for (dir, name) in [("a", "../../../../escape"), ("b", "x/y"), ("c", "..")] {
+        let f = evil.join("skills").join(dir).join("SKILL.md");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, format!("---\nname: {name}\n---\nBody.\n")).unwrap();
+    }
+    let ids: Vec<String> = subagents::Catalog::scan(&evil)
+        .skills
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    let _ = std::fs::remove_dir_all(&evil);
+
     // a flat repository of charters
     let flat = std::env::temp_dir().join(format!("nox-5a-flat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&flat);
