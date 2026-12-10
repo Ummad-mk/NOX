@@ -116,7 +116,7 @@ fn doctor_rows_cover_backends_and_their_agent_clis() {
     std::fs::write(
         p.dir.join("nox.toml"),
         "[parallel]\nmin_free_ram_mb = 0\n\n[[agents.backends]]\nid = \"oc\"\nprofile = \"opencode\"\n\n\
-         [[agents.backends]]\nid = \"mine\"\nprofile = \"custom\"\ncommand = [\"/bin/sh\"]\n",
+         [[agents.backends]]\nid = \"mine\"\nprofile = \"custom\"\ncommand = [\"git\"]\n",
     )
     .unwrap();
     let cfg = Config::load_project(&p.dir).unwrap();
