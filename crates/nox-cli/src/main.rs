@@ -125,10 +125,16 @@ enum SubagentsCmd {
 
 fn out(json: bool, obj: serde_json::Value, human: &str) {
     if json {
-        println!("{}", obj);
+        say(obj);
     } else {
-        println!("{human}");
+        say(human);
     }
+}
+
+/// `println!` panics when the reader is gone (`nox run | head`), which would kill a run halfway.
+/// Stop printing instead and keep working.
+fn say(text: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
 }
 
 fn print_report(json: bool, r: &Report) -> i32 {
@@ -246,12 +252,12 @@ fn cmd_approve(project: &std::path::Path, json: bool, yes: bool, note: Option<&s
         return code;
     }
     if !yes {
-        print!("\nApprove this design? [y/N] ");
+        let _ = write!(std::io::stdout().lock(), "\nApprove this design? [y/N] ");
         std::io::stdout().flush().ok();
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer).ok();
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            println!("not approved; nothing changed (use `nox reject --note \"…\"` to ask for a new design)");
+            say("not approved; nothing changed (use `nox reject --note \"…\"` to ask for a new design)");
             return EX_WAITING;
         }
     }
@@ -461,13 +467,10 @@ fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
         .map(|c| serde_json::json!({"name":c.name,"status":c.status,"detail":c.detail}))
         .collect();
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"type":"doctor","checks":json_checks,"ok":!any_fail})
-        );
+        say(serde_json::json!({"type":"doctor","checks":json_checks,"ok":!any_fail}));
     } else {
         for c in &checks {
-            println!("{} {} — {}", c.status, c.name, c.detail);
+            say(format_args!("{} {} — {}", c.status, c.name, c.detail));
         }
     }
     if any_fail {
