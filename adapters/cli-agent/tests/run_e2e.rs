@@ -1,5 +1,7 @@
 //! `nox run` through `nox-cli-agent` with a mixed backend pool (fake `opencode` for implementation
 //! tasks, fake `grok` for docs) and X-agents style charters from a local directory.
+//! The fakes are shell scripts, so this test is Unix-only.
+#![cfg(unix)]
 
 use nox_runtime::nox_protocol::*;
 use std::path::{Path, PathBuf};

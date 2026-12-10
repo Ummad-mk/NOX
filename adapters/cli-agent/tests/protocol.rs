@@ -1,5 +1,6 @@
 //! `nox-cli-agent` against fake agent CLIs: JSON events → progress/result, error classification,
-//! cancel, `--exec` templates. Offline; the fakes are shell scripts.
+//! cancel, `--exec` templates. Offline; the fakes are shell scripts, so tests that run one are
+//! Unix-only.
 
 use nox_cli_agent::{error_code, expand, retry_after_s, Collected, Profile};
 use nox_protocol::rpc_error;
@@ -17,6 +18,7 @@ fn scratch(name: &str) -> PathBuf {
     std::fs::canonicalize(d).unwrap()
 }
 
+#[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -95,6 +97,7 @@ impl Drop for Adapter {
     }
 }
 
+#[cfg(unix)]
 const OPENCODE_OK: &str = r#"for a; do last="$a"; done
 printf '%s\n' "$*" > "$(dirname "$0")/argv.txt"
 mkdir -p out && printf 'done\n' > out/a.txt
@@ -105,6 +108,7 @@ echo '{"type":"text","part":{"text":"Wrote out/a.txt"}}'
 echo '{"type":"step_finish","part":{"tokens":{"input":120,"output":30}}}'
 echo '{"type":"step_finish","part":{"tokens":{"input":5,"output":2}}}'"#;
 
+#[cfg(unix)]
 #[test]
 fn opencode_events_become_progress_summary_and_tokens() {
     let d = scratch("ok");
@@ -138,6 +142,7 @@ fn opencode_events_become_progress_summary_and_tokens() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn no_model_and_no_subagent_drop_their_flags() {
     let d = scratch("noflags");
@@ -150,6 +155,7 @@ fn no_model_and_no_subagent_drop_their_flags() {
     assert_eq!(argv.trim(), "run --format json --auto go");
 }
 
+#[cfg(unix)]
 #[test]
 fn expired_credentials_are_agent_env_errors() {
     let d = scratch("auth");
@@ -170,6 +176,7 @@ exit 1"#,
         .contains("expired"));
 }
 
+#[cfg(unix)]
 #[test]
 fn rate_limit_on_stderr_is_rate_limited() {
     let d = scratch("rate");
@@ -196,6 +203,7 @@ fn missing_agent_binary_is_agent_env() {
     assert_eq!(res["error"]["code"], rpc_error::AGENT_ENV, "{res}");
 }
 
+#[cfg(unix)]
 #[test]
 fn plain_cli_failure_is_an_error_result_not_an_rpc_error() {
     let d = scratch("plainfail");
@@ -212,6 +220,7 @@ fn plain_cli_failure_is_an_error_result_not_an_rpc_error() {
     assert!(notes.iter().any(|n| n["params"]["message"] == "working"));
 }
 
+#[cfg(unix)]
 #[test]
 fn cancel_kills_the_agent_process_group_and_gives_up() {
     let d = scratch("cancel");
@@ -247,6 +256,7 @@ fn cancel_kills_the_agent_process_group_and_gives_up() {
     assert!(!alive, "grandchild survived cancel");
 }
 
+#[cfg(unix)]
 #[test]
 fn exec_template_gets_a_prompt_file_outside_the_workdir() {
     let d = scratch("exec");

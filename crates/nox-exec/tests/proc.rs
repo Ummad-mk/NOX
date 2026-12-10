@@ -1,6 +1,6 @@
 //! `nox-exec::proc`: timeout kills the whole process tree (F7), output cap.
 
-use nox_exec::proc::{run, ProcSpec, ProcStatus, STREAM_CAP};
+use nox_exec::proc::{run, ProcSpec, ProcStatus};
 use std::time::Duration;
 
 fn spec(argv: &[&str], timeout_ms: u64) -> ProcSpec {
@@ -39,7 +39,8 @@ fn exit_code_and_stream_cap() {
 
     let out = run(&spec(&["sh", "-c", "head -c 2000000 /dev/zero"], 10_000));
     assert!(out.stdout_truncated);
-    assert!(out.stdout.len() > STREAM_CAP && out.stdout.len() < STREAM_CAP + 100);
+    let cap = nox_exec::proc::STREAM_CAP;
+    assert!(out.stdout.len() > cap && out.stdout.len() < cap + 100);
 }
 
 #[test]
