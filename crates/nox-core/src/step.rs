@@ -148,7 +148,13 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             match name {
                 UserCommandName::Pause => {
                     s.paused = true;
-                    s.run.status = RunStatus::Paused;
+                    // same guard as RunPaused: a finished run must not come back through resume
+                    if !matches!(
+                        s.run.status,
+                        RunStatus::Finished | RunStatus::Failed | RunStatus::Aborted
+                    ) {
+                        s.run.status = RunStatus::Paused;
+                    }
                 }
                 UserCommandName::Resume => {
                     s.paused = false;

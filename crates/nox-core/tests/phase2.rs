@@ -379,3 +379,25 @@ fn replay_identical_commands() {
     };
     assert_eq!(run(&scenario), run(&scenario), "replay identical");
 }
+
+// ---------------- user commands ----------------
+
+fn user(seq: u64, name: UserCommandName, task: Option<&str>) -> Event {
+    let args = match task {
+        Some(t) => serde_json::json!({ "task_id": t }),
+        None => serde_json::json!({}),
+    };
+    ev(seq, EventPayload::UserCommand { name, args })
+}
+
+#[test]
+fn user_pause_leaves_a_finished_run_finished() {
+    for done in [RunStatus::Finished, RunStatus::Failed, RunStatus::Aborted] {
+        let mut s = State::new(1);
+        s.run.status = done;
+        let (s2, _) = step(&s, &user(1, UserCommandName::Pause, None));
+        assert_eq!(s2.run.status, done);
+        let (s3, _) = step(&s2, &user(2, UserCommandName::Resume, None));
+        assert_eq!(s3.run.status, done, "resume revived a {done:?} run");
+    }
+}
