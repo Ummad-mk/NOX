@@ -273,9 +273,22 @@ fn cmd_init(project: &std::path::Path, json: bool, git_init: bool) -> i32 {
     let in_git = git(project, &["rev-parse", "--is-inside-work-tree"])
         .map(|o| o.trim() == "true")
         .unwrap_or(false);
+    let fail = |code: &str, message: String| {
+        out(
+            json,
+            serde_json::json!({"type":"error","code":code,"message":message}),
+            &message,
+        );
+        EX_UNEXPECTED
+    };
     if !in_git {
         if git_init {
-            let _ = git(project, &["init"]);
+            if git(project, &["init"]).is_none() {
+                return fail(
+                    "GIT_INIT",
+                    format!("`git init` failed in {}", project.display()),
+                );
+            }
         } else {
             out(
                 json,
@@ -295,13 +308,20 @@ fn cmd_init(project: &std::path::Path, json: bool, git_init: bool) -> i32 {
         "reports",
         "cache",
     ] {
-        let _ = std::fs::create_dir_all(nox_dir.join(d));
+        if let Err(e) = std::fs::create_dir_all(nox_dir.join(d)) {
+            return fail(
+                "IO",
+                format!("cannot create {}: {e}", nox_dir.join(d).display()),
+            );
+        }
     }
 
     // nox.toml (do not overwrite existing)
     let toml_path = project.join("nox.toml");
     if !toml_path.exists() {
-        let _ = nox_runtime::atomic_write(&toml_path, NOX_TOML_TEMPLATE.as_bytes());
+        if let Err(e) = nox_runtime::atomic_write(&toml_path, NOX_TOML_TEMPLATE.as_bytes()) {
+            return fail("IO", format!("cannot write {}: {e}", toml_path.display()));
+        }
     }
 
     // .gitignore add .nox/
@@ -315,7 +335,9 @@ fn cmd_init(project: &std::path::Path, json: bool, git_init: bool) -> i32 {
             content.push('\n');
         }
         content.push_str(".nox/\n");
-        let _ = nox_runtime::atomic_write(&gi, content.as_bytes());
+        if let Err(e) = nox_runtime::atomic_write(&gi, content.as_bytes()) {
+            return fail("IO", format!("cannot write {}: {e}", gi.display()));
+        }
     }
 
     // create DB
