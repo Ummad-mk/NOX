@@ -133,3 +133,21 @@ fn run_commands_without_a_run_are_usage_errors() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_closed_output_pipe_is_not_a_panic() {
+    let dir = scratch("epipe");
+    let mut child = nox()
+        .args(["--project", dir.to_str().unwrap(), "doctor"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // the reader goes away before doctor prints (`nox doctor | true`)
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_ne!(out.status.code(), Some(101), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
