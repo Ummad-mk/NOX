@@ -220,6 +220,11 @@ fn md_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// `n` is a single file-name segment on every OS: no separators, no `.` or `..`.
+fn one_segment(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\', ':'])
+}
+
 fn first_dir(root: &Path, names: &[&str]) -> Option<PathBuf> {
     names.iter().map(|n| root.join(n)).find(|p| p.is_dir())
 }
@@ -338,9 +343,11 @@ impl Catalog {
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
+            // the id becomes a directory under the backend's skills dir, so a `name:` that is not
+            // one plain path segment (`../../x`, `a/b`) falls back to the directory name
             let id = f
                 .remove("name")
-                .filter(|n| !n.is_empty())
+                .filter(|n| one_segment(n))
                 .unwrap_or(dir_name);
             if self.skills.iter().any(|s| s.id == id) {
                 continue;

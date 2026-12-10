@@ -223,6 +223,14 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
     }
 }
 
+/// `rel` stays inside the directory it is joined to: no root, drive, `..` or `.` parts.
+fn plain_relative(rel: &str) -> bool {
+    !rel.is_empty()
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 fn tail(s: &str, cap: usize) -> String {
     if s.len() <= cap {
         return s.to_string();
@@ -272,8 +280,8 @@ pub struct AttemptJob {
     pub prompt_hash: String,
     pub stall_timeout_s: u64,
     pub checks: CheckEnv,
-    /// files written into the worktree before the agent starts (e.g. a subagent charter);
-    /// they must be git-ignored so the commit step does not pick them up
+    /// files written into the worktree before the agent starts (e.g. a subagent charter) and
+    /// removed again before the commit step; paths the worktree already has are skipped
     pub setup_files: Vec<(String, String)>,
     pub env: Vec<(String, String)>,
     pub cancel: Arc<AtomicBool>,
@@ -337,13 +345,21 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
             }
         }
     }
-    for (rel, content) in &job.setup_files {
-        let p = wt.path.join(rel);
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(p, content);
-    }
+    // only files the worktree does not have yet: a tracked file with the same path (a project
+    // skill) must be neither overwritten nor deleted by the cleanup before the commit
+    let setup_files: Vec<&String> = job
+        .setup_files
+        .iter()
+        .filter(|(rel, _)| plain_relative(rel) && !wt.path.join(rel).exists())
+        .map(|(rel, content)| {
+            let p = wt.path.join(rel);
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, content);
+            rel
+        })
+        .collect();
 
     let spec = AdapterSpec {
         argv: job.backend.argv.clone(),
@@ -502,7 +518,7 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
     }
 
     // NOX decides from the diff and the checks, never from the adapter's own status
-    for (rel, _) in &job.setup_files {
+    for rel in &setup_files {
         let _ = std::fs::remove_file(wt.path.join(rel));
     }
     for d in &scratch_dirs {
@@ -593,4 +609,20 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
         });
     }
     send(events);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_relative;
+
+    #[test]
+    fn setup_paths_must_stay_inside_the_worktree() {
+        assert!(plain_relative(".opencode/skills/x/SKILL.md"));
+        assert!(!plain_relative(""));
+        assert!(!plain_relative("../escape.md"));
+        assert!(!plain_relative("a/../../escape.md"));
+        assert!(!plain_relative("/etc/passwd"));
+        #[cfg(windows)]
+        assert!(!plain_relative(r"C:\Users\x"));
+    }
 }

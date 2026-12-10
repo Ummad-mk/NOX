@@ -1,6 +1,7 @@
 //! nox-cli: binary `nox`. CLI + exit codes (NOX spec 2.9). --json = JSON Lines.
 
 use clap::{Parser, Subcommand};
+use nox_runtime::backends::on_path;
 use nox_runtime::exec;
 use nox_runtime::exit::*;
 use nox_runtime::planning::{self, Report};
@@ -145,7 +146,9 @@ fn main() {
 
 fn real_main(cli: Cli) -> i32 {
     let json = cli.json;
-    let project = std::fs::canonicalize(&cli.project).unwrap_or(cli.project.clone());
+    let project = std::fs::canonicalize(&cli.project)
+        .map(|p| nox_protocol::spawn::plain_path(&p))
+        .unwrap_or(cli.project.clone());
     match cli.command.unwrap_or(Cmd::Status { run: None }) {
         Cmd::Version => {
             out(
@@ -259,7 +262,7 @@ const NOX_TOML_TEMPLATE: &str = include_str!("nox.toml.template");
 
 fn cmd_init(project: &std::path::Path, json: bool, git_init: bool) -> i32 {
     // verify git present
-    if which("git").is_none() {
+    if !on_path("git") {
         out(
             json,
             serde_json::json!({"type":"error","code":"TOOL_MISSING","message":"git not found"}),
@@ -419,7 +422,7 @@ fn cmd_doctor(project: &std::path::Path, json: bool) -> i32 {
     } else {
         cfg.executor.adapter_cmd[0].clone()
     };
-    let adapter_ok = which(&adapter).is_some() || std::path::Path::new(&adapter).exists();
+    let adapter_ok = on_path(&adapter) || std::path::Path::new(&adapter).exists();
     checks.push(Check {
         name: "adapter_binary",
         status: if adapter_ok { "PASS" } else { "WARN" },
@@ -529,32 +532,6 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<String> {
     } else {
         None
     }
-}
-
-fn which(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
-            .split(';')
-            .map(|s| s.to_string())
-            .collect()
-    } else {
-        vec![String::new()]
-    };
-    for dir in std::env::split_paths(&path) {
-        let base = dir.join(program);
-        if base.is_file() {
-            return Some(base);
-        }
-        for ext in &exts {
-            let cand = dir.join(format!("{program}{ext}"));
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    None
 }
 
 fn endpoint_reachable(endpoint: &str, timeout_s: u64) -> bool {

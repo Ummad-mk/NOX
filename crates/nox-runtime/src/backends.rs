@@ -181,12 +181,31 @@ fn profile_env(profile: &str) -> Vec<String> {
 
 /// A path that exists, or a program name found on `PATH`.
 pub fn on_path(program: &str) -> bool {
+    // Windows runs `name.exe`, `name.cmd`, ... for a bare `name` (PATHEXT)
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".into())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let found = |base: &std::path::Path| {
+        base.is_file()
+            || exts.iter().any(|e| {
+                let mut s = base.as_os_str().to_owned();
+                s.push(e);
+                std::path::Path::new(&s).is_file()
+            })
+    };
     let p = std::path::Path::new(program);
     if p.components().count() > 1 {
-        return p.is_file();
+        return found(p);
     }
     std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+        .map(|path| std::env::split_paths(&path).any(|d| found(&d.join(program))))
         .unwrap_or(false)
 }
 

@@ -1838,11 +1838,12 @@ impl Engine<'_> {
             ),
         );
         if let Some(p) = self.write_report(code, &reason) {
+            // `/` on every OS: the JSON line is read by scripts, and `.nox/reports/R1.md` works on Windows too
             let rel = p
                 .strip_prefix(&self.root)
                 .unwrap_or(&p)
-                .display()
-                .to_string();
+                .to_string_lossy()
+                .replace('\\', "/");
             self.line(
                 json!({"type":"report","path":rel}),
                 format!("report: {rel}"),
@@ -2328,7 +2329,7 @@ pub fn task_command(root: &Path, task: &str, retry: bool) -> Report {
             let Ok(events) = store.events_since(run_id, 0, None) else {
                 return Report::error(EX_UNEXPECTED, "STORE", "cannot read the event log");
             };
-            let mut state = State::new(run_id);
+            let mut state = initial_state(root, run_id);
             for e in &events {
                 state = step(&state, e).0;
             }
@@ -2418,7 +2419,7 @@ pub fn explain(root: &Path, task: &str) -> Report {
         Ok(x) => x,
         Err(r) => return r,
     };
-    let mut state = State::new(run_id);
+    let mut state = initial_state(root, run_id);
     for e in &events {
         state = step(&state, e).0;
     }
@@ -2560,8 +2561,6 @@ pub fn explain(root: &Path, task: &str) -> Report {
     Report::new(EX_OK, lines)
 }
 
-/// All invariants for the latest run: the log checks (`nox_core::invariants`: I1–I4, I8, I9 and
-/// reducer violations) plus I10 once the run has finished (no attempt worktree or branch left).
 /// The state a run's log folds from: the project's core config and the starting cap.
 pub fn initial_state(root: &Path, run_id: i64) -> State {
     let cfg = Config::load_project(root).unwrap_or_default();
@@ -2571,6 +2570,8 @@ pub fn initial_state(root: &Path, run_id: i64) -> State {
     s
 }
 
+/// All invariants for the latest run: the log checks (`nox_core::invariants`: I1–I4, I8, I9 and
+/// reducer violations) plus I10 once the run has finished (no attempt worktree or branch left).
 pub fn check_invariants(root: &Path) -> Result<(i64, Vec<String>), Report> {
     let (_store, run_id, events) = read_log(root)?;
     let initial = initial_state(root, run_id);
@@ -2601,8 +2602,10 @@ pub fn replay(root: &Path) -> Report {
         Ok(x) => x,
         Err(r) => return r,
     };
+    // the reducer reads nox.toml limits (attempt budgets, overlap rule), so fold with them
+    let initial = initial_state(root, run_id);
     let fold = || {
-        let mut s = State::new(run_id);
+        let mut s = initial.clone();
         let mut cmds = Vec::new();
         let mut violations = Vec::new();
         for e in &events {

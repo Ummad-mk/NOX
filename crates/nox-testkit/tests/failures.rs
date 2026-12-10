@@ -250,6 +250,8 @@ fn calling_an_unfinished_stub_adds_a_dependency_without_counting() {
     assert_eq!(p.show(run, "b.txt").as_deref(), Some("b\n"));
 }
 
+// POSIX `kill -INT`: Windows has no way to send one process's Ctrl-C to another from a test
+#[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_pauses_and_exits_130() {
     let p = project("sigint", &[]);

@@ -815,7 +815,13 @@ impl Config {
             if !is_known_scalar {
                 continue;
             } // ignore unknown env
-            let coerced = coerce_scalar(value, lookup(&known, &known_key));
+            let coerced = coerce_scalar(value, lookup(&known, &known_key)).map_err(|message| {
+                ConfigError::Invalid {
+                    key: name.clone(),
+                    file: "env".into(),
+                    message,
+                }
+            })?;
             // insert into merged at section.key
             let mtab = merged.as_table_mut().unwrap();
             let sec = mtab
@@ -1022,13 +1028,22 @@ fn lookup<'a>(v: &'a toml::Value, dotted: &str) -> Option<&'a toml::Value> {
     Some(cur)
 }
 
-fn coerce_scalar(value: String, known: Option<&toml::Value>) -> toml::Value {
-    match known {
-        Some(toml::Value::Boolean(_)) => {
-            toml::Value::Boolean(matches!(value.as_str(), "true" | "1" | "yes"))
+/// An env override as the type of its key. A value that does not parse is an error, never a
+/// silent `false` / `0` (e.g. `TRUE` used to turn the design-approval gate off).
+fn coerce_scalar(value: String, known: Option<&toml::Value>) -> Result<toml::Value, String> {
+    let v = value.trim();
+    Ok(match known {
+        Some(toml::Value::Boolean(_)) => match v.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => toml::Value::Boolean(true),
+            "false" | "0" | "no" | "off" => toml::Value::Boolean(false),
+            _ => return Err(format!("`{v}` is not a boolean")),
+        },
+        Some(toml::Value::Integer(_)) => {
+            toml::Value::Integer(v.parse().map_err(|_| format!("`{v}` is not an integer"))?)
         }
-        Some(toml::Value::Integer(_)) => toml::Value::Integer(value.parse().unwrap_or(0)),
-        Some(toml::Value::Float(_)) => toml::Value::Float(value.parse().unwrap_or(0.0)),
+        Some(toml::Value::Float(_)) => {
+            toml::Value::Float(v.parse().map_err(|_| format!("`{v}` is not a number"))?)
+        }
         _ => toml::Value::String(value),
-    }
+    })
 }

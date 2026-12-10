@@ -148,7 +148,13 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             match name {
                 UserCommandName::Pause => {
                     s.paused = true;
-                    s.run.status = RunStatus::Paused;
+                    // same guard as RunPaused: a finished run must not come back through resume
+                    if !matches!(
+                        s.run.status,
+                        RunStatus::Finished | RunStatus::Failed | RunStatus::Aborted
+                    ) {
+                        s.run.status = RunStatus::Paused;
+                    }
                 }
                 UserCommandName::Resume => {
                     s.paused = false;
@@ -159,6 +165,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 UserCommandName::Approve => {}
                 UserCommandName::Reject => {}
                 UserCommandName::Retry => {
+                    let mut reset = false;
                     if let Some(t) = target.and_then(|id| s.tasks.get_mut(&id)) {
                         if matches!(
                             t.status,
@@ -169,11 +176,20 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                             t.infra_failures = 0;
                             t.rung = 0;
                             t.signature_history.clear();
+                            // the ladder reads these too; keeping them sends the first new
+                            // failure straight back to needs_human
+                            t.class_counts.clear();
+                            t.conflict_requeues = 0;
+                            reset = true;
                         }
                     }
                     schedule::propagate_blocked(&mut s);
                     schedule::promote_ready(&mut s);
-                    if s.run.status == RunStatus::Failed {
+                    // during final acceptance too: else a green final check finishes the run
+                    // while the retried task never ran
+                    if s.run.status == RunStatus::Failed
+                        || (reset && s.run.status == RunStatus::Finalizing)
+                    {
                         s.run.status = RunStatus::Running;
                     }
                 }

@@ -102,6 +102,9 @@ impl Opts {
             ),
             None => None,
         };
+        if exec.as_ref().is_some_and(|e| e.is_empty()) {
+            return Err("--exec must name a program".into());
+        }
         if profile == Profile::Custom && exec.is_none() {
             return Err("profile `custom` needs --exec '<json array>'".into());
         }
@@ -123,8 +126,11 @@ pub fn expand(template: &[String], vars: &[(&str, &str)]) -> Vec<String> {
                 if out.last().map(|l| l.starts_with('-')).unwrap_or(false) && out.len() > 1 {
                     out.pop();
                 }
-                continue;
+            } else {
+                // as-is: a prompt that contains `{model}` (e.g. Python f-strings) stays intact
+                out.push(v.to_string());
             }
+            continue;
         }
         let mut s = t.clone();
         for (k, v) in vars {
@@ -211,27 +217,35 @@ fn clip(s: &str, n: usize) -> String {
 
 /// Seconds a rate-limited provider asked to wait: "Retry-After: 30", "retry after 30s",
 /// "try again in 20 seconds", "retry in 2m", "please retry in 1.5s".
+/// Capped at one day: a reset timestamp read as seconds must not hold an endpoint for decades.
 pub fn retry_after_s(msg: &str) -> Option<u64> {
     let m = msg.to_lowercase();
     for key in ["retry-after", "retry after", "try again in", "retry in"] {
-        let Some(i) = m.find(key) else { continue };
-        let rest = m[i + key.len()..].trim_start_matches([':', ' ', '"', '=']);
-        let num: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        let Ok(n) = num.parse::<f64>() else { continue };
-        let unit = rest[num.len()..].trim_start();
-        let secs = if unit.starts_with("ms") || unit.starts_with("millisecond") {
-            n / 1000.0
-        } else if unit.starts_with('m') && !unit.starts_with("ms") {
-            n * 60.0
-        } else if unit.starts_with('h') {
-            n * 3600.0
-        } else {
-            n
-        };
-        return Some(secs.ceil().max(1.0) as u64);
+        for (i, _) in m.match_indices(key) {
+            let rest = m[i + key.len()..].trim_start_matches([':', ' ', '"', '=']);
+            let num: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let Ok(n) = num.parse::<f64>() else { continue };
+            let after = &rest[num.len()..];
+            if after.starts_with(['-', ':']) {
+                continue; // a date or a clock time, not a duration
+            }
+            // the unit is the word right after the number, on the same line
+            let unit: String = after
+                .trim_start_matches([' ', '\t'])
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            let secs = match unit.as_str() {
+                "ms" | "msec" | "millisecond" | "milliseconds" => n / 1000.0,
+                "m" | "min" | "mins" | "minute" | "minutes" => n * 60.0,
+                "h" | "hr" | "hrs" | "hour" | "hours" => n * 3600.0,
+                _ => n,
+            };
+            return Some(secs.ceil().clamp(1.0, 86_400.0) as u64);
+        }
     }
     None
 }
@@ -290,11 +304,26 @@ fn send(out: &Out, v: Value) {
     let _ = o.flush();
 }
 
-fn kill_group(pgid: i32, sig: i32) {
-    if pgid > 0 {
-        unsafe {
-            libc::kill(-pgid, sig);
-        }
+/// Stop the agent and everything it started. Unix: signal its process group (SIGTERM, or
+/// SIGKILL when `force`). Windows has no group signals, so `taskkill /T /F` kills the tree
+/// either way (F7).
+fn kill_group(pgid: i32, force: bool) {
+    if pgid <= 0 {
+        return;
+    }
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-pgid, if force { libc::SIGKILL } else { libc::SIGTERM });
+    }
+    #[cfg(windows)]
+    {
+        let _ = force;
+        let _ = nox_protocol::spawn::quiet_status(Command::new("taskkill").args([
+            "/PID",
+            &pgid.to_string(),
+            "/T",
+            "/F",
+        ]));
     }
 }
 
@@ -347,12 +376,21 @@ fn run_task(
         }
         send(out, json!({"jsonrpc":"2.0","id":id,"error":error}))
     };
+    // `["{agent}"]` with no subagent expands to nothing
+    if argv.is_empty() {
+        let _ = std::fs::remove_file(&prompt_file);
+        return fail(
+            rpc_error::INTERNAL_ADAPTER_ERROR,
+            "the command line expanded to nothing",
+        );
+    }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(workdir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
@@ -474,11 +512,11 @@ pub fn main_with_args(args: &[String]) -> i32 {
             "cancel" => {
                 cancel.store(true, Ordering::SeqCst);
                 let g = pgid.load(Ordering::SeqCst);
-                kill_group(g, libc::SIGTERM);
+                kill_group(g, false);
                 let pg = pgid.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
-                    kill_group(pg.load(Ordering::SeqCst), libc::SIGKILL);
+                    kill_group(pg.load(Ordering::SeqCst), true);
                 });
                 send(
                     &out,
@@ -486,7 +524,7 @@ pub fn main_with_args(args: &[String]) -> i32 {
                 );
             }
             "shutdown" => {
-                kill_group(pgid.load(Ordering::SeqCst), libc::SIGKILL);
+                kill_group(pgid.load(Ordering::SeqCst), true);
                 send(&out, json!({"jsonrpc":"2.0","id":id,"result":null}));
                 break;
             }
@@ -496,6 +534,9 @@ pub fn main_with_args(args: &[String]) -> i32 {
             ),
         }
     }
+    // stdin closed without `shutdown` (NOX was killed): the agent runs in its own process group,
+    // so nothing else would stop it from editing the worktree
+    kill_group(pgid.load(Ordering::SeqCst), true);
     if let Some(w) = worker {
         let deadline = Instant::now() + Duration::from_millis(100);
         while !w.is_finished() && Instant::now() < deadline {

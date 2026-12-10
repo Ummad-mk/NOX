@@ -9,11 +9,13 @@ use serde_json::json;
 fn independent_tasks_run_concurrently_and_merge_linearly() {
     let p = project("indep", &[]);
     p.config(4, "");
+    // long enough that T1 is still running when T4 starts: worktrees are created one at a
+    // time, about 0.9 s each on Windows
     p.script(json!({
-        "T1": [writes(1500, &[("a.txt", "a\n")])],
-        "T2": [writes(1500, &[("b.txt", "b\n")])],
-        "T3": [writes(1500, &[("c.txt", "c\n")])],
-        "T4": [writes(1500, &[("d.txt", "d\n")])],
+        "T1": [writes(5000, &[("a.txt", "a\n")])],
+        "T2": [writes(5000, &[("b.txt", "b\n")])],
+        "T3": [writes(5000, &[("c.txt", "c\n")])],
+        "T4": [writes(5000, &[("d.txt", "d\n")])],
     }));
     let run = p.seed(vec![
         task("T1", &["a.txt"], &[]),

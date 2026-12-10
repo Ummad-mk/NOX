@@ -96,14 +96,21 @@ fn no_dispatch_before_deps_done() {
     s.tasks.insert("T1".into(), a);
     s.tasks.insert("T2".into(), b);
     s.router_decisions.insert("T2".into(), "m".into());
-    // T2 ready but dep T1 not done -> schedule::tick must not dispatch T2
-    let cmds = nox_core::schedule::tick(&s, &"2026-12-03T00:00:00.000Z".into());
-    assert!(
-        !cmds
+    // room for a second agent and a chosen model, so only the dependency can hold T2 back
+    s.config.max_parallel_agents = 2;
+    s.run.dynamic_cap = 2;
+    s.tasks.get_mut("T2").unwrap().model_id = Some("m".into());
+    let dispatches_t2 = |s: &State| {
+        nox_core::schedule::tick(s, &"2026-12-03T00:00:00.000Z".into())
             .iter()
-            .any(|c| matches!(c, Command::DispatchTask { task_id, .. } if task_id == "T2")),
-        "{cmds:?}"
-    );
+            .any(|c| matches!(c, Command::DispatchTask { task_id, .. } if task_id == "T2"))
+    };
+    // T2 ready but dep T1 not done -> schedule::tick must not dispatch T2
+    assert!(!dispatches_t2(&s));
+    // control: once T1 is done the same state does dispatch T2
+    let mut done = s.clone();
+    done.tasks.get_mut("T1").unwrap().status = TaskStatus::Done;
+    assert!(dispatches_t2(&done));
     // explicit invalid TaskDispatched event also blocked
     let (s2, _c) = step(&s, &{
         let mut e = ev(
@@ -166,10 +173,11 @@ fn ladder_termination_property() {
                 panic!("ladder did not terminate for {class:?}");
             }
         }
+        // I7: a task never gets more counted attempts than its budget
         assert!(
-            st.attempts_counted <= cfg.max_attempts_per_task.max(1)
-                || st.attempts_counted >= cfg.max_attempts_per_task,
-            "{class:?}"
+            st.attempts_counted <= cfg.max_attempts_per_task,
+            "{class:?}: {} counted attempts",
+            st.attempts_counted
         );
     }
 }
@@ -378,4 +386,63 @@ fn replay_identical_commands() {
         log
     };
     assert_eq!(run(&scenario), run(&scenario), "replay identical");
+}
+
+// ---------------- user commands ----------------
+
+fn user(seq: u64, name: UserCommandName, task: Option<&str>) -> Event {
+    let args = match task {
+        Some(t) => serde_json::json!({ "task_id": t }),
+        None => serde_json::json!({}),
+    };
+    ev(seq, EventPayload::UserCommand { name, args })
+}
+
+#[test]
+fn user_pause_leaves_a_finished_run_finished() {
+    for done in [RunStatus::Finished, RunStatus::Failed, RunStatus::Aborted] {
+        let mut s = State::new(1);
+        s.run.status = done;
+        let (s2, _) = step(&s, &user(1, UserCommandName::Pause, None));
+        assert_eq!(s2.run.status, done);
+        let (s3, _) = step(&s2, &user(2, UserCommandName::Resume, None));
+        assert_eq!(s3.run.status, done, "resume revived a {done:?} run");
+    }
+}
+
+#[test]
+fn retry_gives_a_fresh_ladder_budget() {
+    let mut s = State::new(1);
+    s.run.status = RunStatus::Running;
+    let mut t = TaskState::new("T1", TaskKind::Implement, "x", 1, vec![]);
+    t.status = TaskStatus::NeedsHuman;
+    t.class_counts.insert("TIMEOUT".into(), 1);
+    t.conflict_requeues = 3;
+    s.tasks.insert("T1".into(), t);
+    let (s2, _) = step(&s, &user(1, UserCommandName::Retry, Some("T1")));
+    let t = &s2.tasks["T1"];
+    assert!(t.class_counts.is_empty());
+    assert_eq!(t.conflict_requeues, 0);
+    // a first TIMEOUT after the retry goes to R1, not straight to R7 (needs_human)
+    let (_, rung, _) =
+        nox_core::ladder::for_task(t, FailureClass::Timeout, "sig", 6).expect("counted");
+    assert_eq!(rung, 1);
+}
+
+#[test]
+fn retry_during_final_acceptance_reopens_the_run() {
+    let mut s = State::new(1);
+    s.run.status = RunStatus::Finalizing;
+    let mut done = TaskState::new("T1", TaskKind::Implement, "x", 1, vec![]);
+    done.status = TaskStatus::Done;
+    let mut gave_up = TaskState::new("T2", TaskKind::Implement, "x", 1, vec![]);
+    gave_up.status = TaskStatus::Abandoned;
+    s.tasks.insert("T1".into(), done);
+    s.tasks.insert("T2".into(), gave_up);
+    let (s2, _) = step(&s, &user(1, UserCommandName::Retry, Some("T2")));
+    assert_eq!(s2.run.status, RunStatus::Running);
+    assert!(!s2.tasks["T2"].status.is_terminal());
+    // retrying a task that cannot be retried leaves final acceptance alone
+    let (s3, _) = step(&s, &user(1, UserCommandName::Retry, Some("T1")));
+    assert_eq!(s3.run.status, RunStatus::Finalizing);
 }

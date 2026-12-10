@@ -175,9 +175,15 @@ macOS has no `pipe2`, so Rust std creates a child's stdio pipes with `pipe()` an
 
 ---
 
+## F12 — macOS: restart right after `nox run` exits: **observed (Phase 4a.6)**
+Right after a `nox run` dies via `std::process::exit` while worker threads are spawning children, an immediate restart can briefly (< 50 ms; `lsof` already shows no holder) find the `nox.db.lock` flock still held. `exec::open_writer` therefore retries for up to 2 s before reporting `STORE_LOCKED`.
+
 ## F13 — OpenCode through `nox-cli-agent`: **VERIFIED protocol path; success path BLOCKED (credentials)**
 - 2026-12-08, OpenCode 2.2.5 (Homebrew, macOS). `nox-cli-agent --profile opencode` ran `opencode run --format json --auto "<prompt>"` in a scratch repo and answered the JSON-RPC exchange: `initialize` → capabilities; `run_task` → one `progress` notification (`error: This API key has expired…`) and JSON-RPC error `-32006` (`AGENT_ENV`), which NOX classifies as ENV / `needs_human`.
 - Observed OpenCode events on this host: `step_start`, `error` (`error.type = provider.auth`, `error.message`). `text` / `tool_use` / `step_finish` are parsed but not yet observed live (see OPEN_QUESTIONS).
+
+## F14 — Windows: canonical paths break `git worktree add`: **VERIFIED (2026-12-10)**
+On Windows `std::fs::canonicalize` returns verbatim paths (`\\?\C:\...`). Git for Windows turns them into `//?/C:/...` and `git worktree add` fails with exit 128 ("could not create leading directories ... Invalid argument"). The CLI canonicalizes the project root, so every run on Windows failed at the integration worktree (76 of 188 tests). **Rule:** paths handed to git go through `nox_protocol::spawn::plain_path`, which drops the `\\?\` prefix from plain drive paths.
 
 ## Failure corpus (Phase 0 deliverable)
 **Real tool outputs, not hand-written.** `scripts/gen_corpus.sh` (git-bash) regenerates. `tests/corpus/<lang>/<name>.txt` + `<name>.expected.json` (`{"class":…}`). 
@@ -191,5 +197,3 @@ macOS has no `pipe2`, so Rust std creates a child's stdio pipes with `pipe()` an
 - `scripts/check_deps.sh`: rejects `tokio|reqwest|ureq|rusqlite|tracing-subscriber` in `nox-core`; `std::fs|std::process|std::net|SystemTime|Instant::now|rand::` in `nox-core/src`; per-crate upward-dep rejection per §1.6. Tested by bad fixtures. 
 - `spikes/` `f2-fts5`, `f5-tree-sitter`, `f8-free-ram`, `scripts/gen_corpus.sh`. 
 - **`cargo add`/`cargo search` used for versions (no version written from memory); `Cargo.lock` will be committed.** 
-- **F12 (macOS, observed 4a.6):** right after a `nox run` dies via `std::process::exit` while worker threads are spawning children, an immediate restart can briefly (< 50 ms; `lsof` already shows no holder) find the `nox.db.lock` flock still held. `exec::open_writer` therefore retries for up to 2 s before reporting `STORE_LOCKED`.
-- **F12 (macOS, observed 4a.6):** right after a `nox run` dies via `std::process::exit` while worker threads are spawning children, an immediate restart can briefly (< 50 ms; `lsof` already shows no holder) find the `nox.db.lock` flock still held. `exec::open_writer` therefore retries for up to 2 s before reporting `STORE_LOCKED`.

@@ -116,7 +116,7 @@ fn doctor_rows_cover_backends_and_their_agent_clis() {
     std::fs::write(
         p.dir.join("nox.toml"),
         "[parallel]\nmin_free_ram_mb = 0\n\n[[agents.backends]]\nid = \"oc\"\nprofile = \"opencode\"\n\n\
-         [[agents.backends]]\nid = \"mine\"\nprofile = \"custom\"\ncommand = [\"/bin/sh\"]\n",
+         [[agents.backends]]\nid = \"mine\"\nprofile = \"custom\"\ncommand = [\"git\"]\n",
     )
     .unwrap();
     let cfg = Config::load_project(&p.dir).unwrap();
@@ -249,6 +249,22 @@ fn future_layouts_are_accepted() {
     assert_eq!(c.skill("sql-style").unwrap().body, "Use CTEs.");
     let _ = std::fs::remove_dir_all(&d);
 
+    // a skill name is used as a directory name, so it can never be a path
+    let evil = std::env::temp_dir().join(format!("nox-5a-evil-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&evil);
+    for (dir, name) in [("a", "../../../../escape"), ("b", "x/y"), ("c", "..")] {
+        let f = evil.join("skills").join(dir).join("SKILL.md");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, format!("---\nname: {name}\n---\nBody.\n")).unwrap();
+    }
+    let ids: Vec<String> = subagents::Catalog::scan(&evil)
+        .skills
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    let _ = std::fs::remove_dir_all(&evil);
+
     // a flat repository of charters
     let flat = std::env::temp_dir().join(format!("nox-5a-flat-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&flat);
@@ -315,7 +331,15 @@ fn git_source_is_pinned_by_the_lock_and_sync_reports_changes() {
     git(&up, &["init", "-q", "-b", "main"]);
     let c1 = commit_all(&up, "v1");
     git(&up, &["tag", "v1"]);
-    let url = format!("file://{}", up.display());
+    // file:///C:/x on Windows (no `\\?\`, no backslashes: they are TOML escapes), file:///x elsewhere
+    let path = nox_protocol::spawn::plain_path(&up)
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let url = format!(
+        "file://{}{path}",
+        if path.starts_with('/') { "" } else { "/" }
+    );
     p.config(1, &format!("[subagents]\nsource = \"{url}\"\n"));
 
     let s = sync_line(&subagents::command(

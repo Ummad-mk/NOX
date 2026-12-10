@@ -1,8 +1,8 @@
 # Phase 5-A status
 
-Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green. `main` is never touched.
+Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-08:** **5a.1–5a.5** are committed and pushed. **5a.6** is implemented locally (uncommitted). **5a.7–5a.13** are not started.
+**As of 2026-12-10:** **5a.1–5a.6** are merged into `main` (PR #5 for 5a.6). **5a.7–5a.13** are not started.
 
 ---
 
@@ -15,29 +15,13 @@ Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + re
 | `phase-5a.3` | IDE-native subagents + provider toggle (`x-agents` / `ide` / `auto` / `off`), discovery table, `.nox/settings.toml`, `nox run --subagents`; shared integration worktree checkout fixed across runs |
 | `phase-5a.4` | Planner-selectable `subagent` / `skills` on `TaskCard`, catalog in decompose prompt, scored role resolver, task-mode preamble |
 | `phase-5a.5` | Resource ledger (local/cloud, RAM per grant), check-set RAM wait, idle guard + `waiting_for_ram`, I5 + P6; `NOX_FAKE_FREE_RAM_FILE` |
+| `phase-5a.6` | Cloud capacity: rpm / tpm / daily token buckets, Retry-After backoff, circuit breaker, reroute via `SelectModel`, P11 |
 
-Latest pushed tip: `phase-5a.5: resource ledger (local/cloud, RAM per grant), check RAM wait, I5 + P6`.
+Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circuit breaker, reroute), P11` (merged to `main` in PR #5).
 
 ### Also in place from earlier phases (used by 5-A)
 
 - Parallel runtime loop, backends, merge queue, checkpoints / bisect / reset, ladder R0–R2 / R7, `nox-cli-agent`, scenario harness + log invariants + replay, P14 nightly stress.
-
----
-
-## In progress (local, not committed)
-
-### 5a.6 Cloud capacity — **code present, CI/commit/push not finished**
-
-Implemented on the working tree (not yet on `origin/phase-5-a`):
-
-- Pure `nox_core::capacity`: rpm / tpm / daily buckets, backoff, circuit hold (log timestamps)
-- `EndpointHealth` on state; reducer updates from grants, tokens, INFRA, backoff, circuit events
-- Scheduler treats holds like saturation; reroute via `SelectModel`; I5 rejects grants while held
-- Runtime: Retry-After → `BackoffScheduled`, circuit open/close, stall pause when every ready task is held
-- `nox-cli-agent` parses Retry-After into `data.retry_after_s`
-- Tests: capacity unit tests, P11 e2e, rpm bucket e2e, Retry-After e2e; schema regen for `AttemptFinished.tokens`
-
-**Still needed for 5a.6:** run `scripts/ci.sh`, commit `phase-5a.6: …`, push `origin/phase-5-a`.
 
 ---
 
@@ -104,7 +88,7 @@ Implemented on the working tree (not yet on `origin/phase-5-a`):
 | 5a.3 IDE provider toggle | Done (pushed) |
 | 5a.4 Planner subagent/skills | Done (pushed) |
 | 5a.5 Resource ledger + P6 | Done (pushed) |
-| 5a.6 Cloud capacity + P11 | Implemented locally — needs CI + commit + push |
+| 5a.6 Cloud capacity + P11 | Done (merged, PR #5) |
 | 5a.7 OOM / P7 / P8 | Remaining |
 | 5a.8 Impacted checks / cache | Remaining |
 | 5a.9 Checkpoint / bisect / S10 | Remaining |
