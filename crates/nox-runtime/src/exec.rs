@@ -1838,11 +1838,12 @@ impl Engine<'_> {
             ),
         );
         if let Some(p) = self.write_report(code, &reason) {
+            // `/` on every OS: the JSON line is read by scripts, and `.nox/reports/R1.md` works on Windows too
             let rel = p
                 .strip_prefix(&self.root)
                 .unwrap_or(&p)
-                .display()
-                .to_string();
+                .to_string_lossy()
+                .replace('\\', "/");
             self.line(
                 json!({"type":"report","path":rel}),
                 format!("report: {rel}"),
