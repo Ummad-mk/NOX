@@ -579,8 +579,15 @@ proptest! {
             .filter(|v| v.invariant == "I5")
             .collect();
         prop_assert!(v.is_empty(), "{:?}", v);
-        let grants = sim.log.iter().filter(|e| matches!(e.payload, EventPayload::GrantIssued { .. })).count();
-        prop_assert!(grants >= tasks.len());
+        // every finished task was granted RAM at least once; a task blocked behind one that needs a
+        // human never is, so the number of grants can be below the number of tasks
+        let granted: std::collections::BTreeSet<&str> = sim.log.iter()
+            .filter(|e| matches!(e.payload, EventPayload::GrantIssued { .. }))
+            .filter_map(|e| e.task_id.as_deref())
+            .collect();
+        for t in sim.s.tasks.values().filter(|t| t.status == TaskStatus::Done) {
+            prop_assert!(granted.contains(t.id.as_str()), "{} done without a grant", t.id);
+        }
     }
 }
 
