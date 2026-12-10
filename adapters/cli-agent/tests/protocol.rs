@@ -346,4 +346,20 @@ fn retry_after_parses_common_wordings() {
     assert_eq!(retry_after_s("retry in 2m"), Some(120));
     assert_eq!(retry_after_s("retry after 1.5s"), Some(2));
     assert_eq!(retry_after_s("nothing here"), None);
+    // the unit must follow on the same line
+    assert_eq!(
+        retry_after_s("429 Too Many Requests\nRetry-After: 30\nmodel: grok-4"),
+        Some(30)
+    );
+    assert_eq!(retry_after_s("retry after 30 more seconds"), Some(30));
+    // a later match still counts; dates are not durations; huge values are capped
+    assert_eq!(
+        retry_after_s("retry after the cooldown (retry after 20s)"),
+        Some(20)
+    );
+    assert_eq!(retry_after_s("retry after 2026-12-10T12:00:00Z"), None);
+    assert_eq!(
+        retry_after_s("Retry-After: 99999999999999999999"),
+        Some(86_400)
+    );
 }

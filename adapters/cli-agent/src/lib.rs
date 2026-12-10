@@ -214,27 +214,35 @@ fn clip(s: &str, n: usize) -> String {
 
 /// Seconds a rate-limited provider asked to wait: "Retry-After: 30", "retry after 30s",
 /// "try again in 20 seconds", "retry in 2m", "please retry in 1.5s".
+/// Capped at one day: a reset timestamp read as seconds must not hold an endpoint for decades.
 pub fn retry_after_s(msg: &str) -> Option<u64> {
     let m = msg.to_lowercase();
     for key in ["retry-after", "retry after", "try again in", "retry in"] {
-        let Some(i) = m.find(key) else { continue };
-        let rest = m[i + key.len()..].trim_start_matches([':', ' ', '"', '=']);
-        let num: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        let Ok(n) = num.parse::<f64>() else { continue };
-        let unit = rest[num.len()..].trim_start();
-        let secs = if unit.starts_with("ms") || unit.starts_with("millisecond") {
-            n / 1000.0
-        } else if unit.starts_with('m') && !unit.starts_with("ms") {
-            n * 60.0
-        } else if unit.starts_with('h') {
-            n * 3600.0
-        } else {
-            n
-        };
-        return Some(secs.ceil().max(1.0) as u64);
+        for (i, _) in m.match_indices(key) {
+            let rest = m[i + key.len()..].trim_start_matches([':', ' ', '"', '=']);
+            let num: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let Ok(n) = num.parse::<f64>() else { continue };
+            let after = &rest[num.len()..];
+            if after.starts_with(['-', ':']) {
+                continue; // a date or a clock time, not a duration
+            }
+            // the unit is the word right after the number, on the same line
+            let unit: String = after
+                .trim_start_matches([' ', '\t'])
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            let secs = match unit.as_str() {
+                "ms" | "msec" | "millisecond" | "milliseconds" => n / 1000.0,
+                "m" | "min" | "mins" | "minute" | "minutes" => n * 60.0,
+                "h" | "hr" | "hrs" | "hour" | "hours" => n * 3600.0,
+                _ => n,
+            };
+            return Some(secs.ceil().clamp(1.0, 86_400.0) as u64);
+        }
     }
     None
 }
