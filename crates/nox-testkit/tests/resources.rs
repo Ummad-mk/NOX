@@ -91,13 +91,23 @@ fn p06_low_ram_holds_dispatch_until_a_sample_recovers() {
         })
         .map(|e| e.seq)
         .expect("recovery sample");
-    assert!(ev.iter().any(|e| matches!(
-        e.payload,
-        EventPayload::ResourceSample {
-            free_ram_mb: 500,
-            ..
-        }
-    )));
+    // the 1.5 s wait logs the low value once, not on every 200 ms tick
+    let low_samples = ev
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.payload,
+                EventPayload::ResourceSample {
+                    free_ram_mb: 500,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        (1..=2).contains(&low_samples),
+        "{low_samples} samples of 500 MB"
+    );
     let first_grant = ev
         .iter()
         .find(|e| matches!(e.payload, EventPayload::GrantIssued { .. }))

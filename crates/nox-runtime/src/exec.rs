@@ -1306,6 +1306,17 @@ impl Engine<'_> {
         }
     }
 
+    /// While waiting for RAM: sample every tick, but log a sample only when it ends the wait.
+    /// Logging every tick wrote about 300 `ResourceSample` events per minute of waiting.
+    fn sample_while_waiting(&mut self) {
+        let mut s = self.state.clone();
+        s.resource_snapshot.free_ram_mb = crate::free_ram_mb();
+        s.resource_snapshot.sample_seq = u64::MAX; // a new sample covers every grant so far
+        if !ram_low(&s) {
+            self.sample_resources(true);
+        }
+    }
+
     /// Requests from other `nox` invocations while this run holds the writer lock, one per line:
     /// `pause`, `pause-hard`, `retry <task>`, `abandon <task>`.
     fn control(&mut self) {
@@ -1679,15 +1690,12 @@ impl Engine<'_> {
                     if schedule::stuck(&self.state) {
                         return EX_UNRESOLVED;
                     }
-                    let ram_low = self.state.resource_snapshot.free_ram_mb
-                        < self.state.config.min_free_ram_mb
-                        || nox_core::ledger::waiting_for_ram(&self.state);
-                    if ram_low {
+                    if ram_low(&self.state) {
                         let since = *self.ram_wait_since.get_or_insert_with(Instant::now);
                         if since.elapsed() > Duration::from_secs(RAM_WAIT_S) {
                             return EX_RESOURCE_GUARD;
                         }
-                        self.sample_resources(true);
+                        self.sample_while_waiting();
                     } else {
                         self.ram_wait_since = None;
                     }
@@ -1850,6 +1858,12 @@ impl Engine<'_> {
             );
         }
     }
+}
+
+/// Free RAM is under `min_free_ram_mb`, or too low for every ready task's grant.
+fn ram_low(s: &State) -> bool {
+    s.resource_snapshot.free_ram_mb < s.config.min_free_ram_mb
+        || nox_core::ledger::waiting_for_ram(s)
 }
 
 fn depends_transitively(s: &State, from: &str, on: &str) -> bool {
