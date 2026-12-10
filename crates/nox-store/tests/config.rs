@@ -70,3 +70,20 @@ fn env_scalar_only_known_keys() {
     assert_eq!(c.parallel.max_parallel_agents, 2);
     assert_eq!(c.limits.max_attempts_per_task, 9);
 }
+
+#[test]
+fn env_values_that_do_not_parse_are_errors() {
+    for v in ["TRUE", "On", " yes "] {
+        let c = Config::load(None, None, [("NOX_PLANNER_APPROVE_DESIGN", v)]).unwrap();
+        assert!(c.planner.approve_design, "{v}");
+    }
+    let c = Config::load(None, None, [("NOX_PLANNER_APPROVE_DESIGN", "OFF")]).unwrap();
+    assert!(!c.planner.approve_design);
+    for (k, v) in [
+        ("NOX_PLANNER_APPROVE_DESIGN", "maybe"),
+        ("NOX_LIMITS_MAX_TASKS", "15m"),
+    ] {
+        let e = Config::load(None, None, [(k, v)]).unwrap_err();
+        assert!(e.to_string().contains(k), "{e}");
+    }
+}
