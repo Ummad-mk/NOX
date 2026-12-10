@@ -302,6 +302,12 @@ fn expand_drops_empty_placeholders_with_their_flag() {
         expand(&t, &[("model", ""), ("agent", "a1"), ("prompt", "p")]),
         ["bin", "--agent", "a1", "x=p"]
     );
+    // placeholders inside the substituted prompt are left alone
+    let t = vec!["bin".to_string(), "{prompt}".to_string()];
+    assert_eq!(
+        expand(&t, &[("prompt", "f\"{model}: {workdir}\""), ("model", "m")]),
+        ["bin", "f\"{model}: {workdir}\""]
+    );
 }
 
 #[test]

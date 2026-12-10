@@ -123,8 +123,11 @@ pub fn expand(template: &[String], vars: &[(&str, &str)]) -> Vec<String> {
                 if out.last().map(|l| l.starts_with('-')).unwrap_or(false) && out.len() > 1 {
                     out.pop();
                 }
-                continue;
+            } else {
+                // as-is: a prompt that contains `{model}` (e.g. Python f-strings) stays intact
+                out.push(v.to_string());
             }
+            continue;
         }
         let mut s = t.clone();
         for (k, v) in vars {
