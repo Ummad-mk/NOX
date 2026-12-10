@@ -578,6 +578,25 @@ mod tests {
     }
 
     #[test]
+    fn templates_have_no_bom_and_closed_fences() {
+        for t in [
+            DESIGN_TEMPLATE,
+            DECOMPOSE_TEMPLATE,
+            include_str!("../../../prompts/planner_split_v1.md"),
+            include_str!("../../../prompts/planner_replan_v1.md"),
+            include_str!("../../../prompts/planner_critique_v1.md"),
+        ] {
+            let head = t.lines().next().unwrap_or("");
+            assert!(!t.starts_with('\u{feff}'), "BOM in {head}");
+            let fences = t
+                .lines()
+                .filter(|l| l.trim_start().starts_with("```"))
+                .count();
+            assert_eq!(fences % 2, 0, "unclosed fence in {head}");
+        }
+    }
+
+    #[test]
     fn repair_prompt_contains_errors_and_instruction() {
         let p = repair_prompt(
             "R1-design-1",
