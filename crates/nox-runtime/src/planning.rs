@@ -81,6 +81,15 @@ struct Project {
 
 impl Project {
     fn open(root: &Path) -> R<Project> {
+        Self::open_with(root, false)
+    }
+
+    /// For commands that only read: no writer lock, so they work while `nox run` holds it.
+    fn open_readonly(root: &Path) -> R<Project> {
+        Self::open_with(root, true)
+    }
+
+    fn open_with(root: &Path, readonly: bool) -> R<Project> {
         let db = root.join(".nox").join("nox.db");
         if !db.exists() {
             return Err(Report::error(
@@ -91,7 +100,12 @@ impl Project {
         }
         let config = Config::load_project(root)
             .map_err(|e| Report::error(EX_VALIDATION, "CONFIG", e.to_string()))?;
-        let store = Store::open_writer(&db).map_err(store_err)?;
+        let store = if readonly {
+            Store::open_readonly(&db)
+        } else {
+            Store::open_writer(&db)
+        }
+        .map_err(store_err)?;
         let artifacts = ArtifactStore::new(root.join(".nox").join("artifacts")).map_err(io_err)?;
         Ok(Project {
             root: root.to_path_buf(),
@@ -1100,7 +1114,7 @@ pub fn reject(root: &Path, note: &str) -> Report {
 /// `nox plan --dry-run`: table of the accepted plan, group summary, parallelism preview.
 pub fn dry_run(root: &Path) -> Report {
     let r = (|| -> R<Report> {
-        let p = Project::open(root)?;
+        let p = Project::open_readonly(root)?;
         let run = p.latest_run()?;
         let hash = run.plan_artifact().ok_or_else(|| {
             Report::error(
