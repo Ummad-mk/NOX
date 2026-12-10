@@ -136,8 +136,26 @@ impl AdapterHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear();
+        // Windows programs need these to start sockets (SYSTEMROOT), find their login and config
+        // (APPDATA, USERPROFILE) and a temp dir; without them a real agent CLI fails
+        #[cfg(windows)]
+        const PLATFORM_ENV: &[&str] = &[
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+        ];
+        #[cfg(not(windows))]
+        const PLATFORM_ENV: &[&str] = &[];
         for k in BASE_ENV_ALLOWLIST
             .iter()
+            .chain(PLATFORM_ENV)
             .map(|s| s.to_string())
             .chain(spec.env_allow.iter().cloned())
         {
