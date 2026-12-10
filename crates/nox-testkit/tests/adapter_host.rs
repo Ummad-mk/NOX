@@ -279,3 +279,26 @@ fn env_is_filtered_to_allowlist() {
     assert!(env.contains("NOX_EXPLICIT=yes"));
     assert!(env.contains("PATH="));
 }
+
+/// The adapter's environment is cleared, but Windows programs cannot work without SYSTEMROOT,
+/// APPDATA and TEMP, so those come through.
+#[cfg(windows)]
+#[test]
+fn windows_adapter_keeps_the_system_variables() {
+    let d = tmp("winenv");
+    // `cmd /c set` prints the environment it got to stderr and exits without `initialize`
+    let r = AdapterHost::spawn(&AdapterSpec {
+        argv: vec!["cmd".into(), "/c".into(), "set 1>&2".into()],
+        cwd: d.clone(),
+        env_allow: vec![],
+        env: vec![],
+        init_timeout: Duration::from_secs(10),
+    });
+    let Err(AdapterError::InitCrashed(env)) = r else {
+        panic!("expected the adapter to exit during initialize");
+    };
+    let env = env.to_uppercase();
+    for k in ["SYSTEMROOT=", "APPDATA=", "TEMP="] {
+        assert!(env.contains(k), "{k} missing: {env}");
+    }
+}
