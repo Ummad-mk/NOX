@@ -401,3 +401,22 @@ fn user_pause_leaves_a_finished_run_finished() {
         assert_eq!(s3.run.status, done, "resume revived a {done:?} run");
     }
 }
+
+#[test]
+fn retry_gives_a_fresh_ladder_budget() {
+    let mut s = State::new(1);
+    s.run.status = RunStatus::Running;
+    let mut t = TaskState::new("T1", TaskKind::Implement, "x", 1, vec![]);
+    t.status = TaskStatus::NeedsHuman;
+    t.class_counts.insert("TIMEOUT".into(), 1);
+    t.conflict_requeues = 3;
+    s.tasks.insert("T1".into(), t);
+    let (s2, _) = step(&s, &user(1, UserCommandName::Retry, Some("T1")));
+    let t = &s2.tasks["T1"];
+    assert!(t.class_counts.is_empty());
+    assert_eq!(t.conflict_requeues, 0);
+    // a first TIMEOUT after the retry goes to R1, not straight to R7 (needs_human)
+    let (_, rung, _) =
+        nox_core::ladder::for_task(t, FailureClass::Timeout, "sig", 6).expect("counted");
+    assert_eq!(rung, 1);
+}

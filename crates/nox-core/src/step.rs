@@ -175,6 +175,10 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                             t.infra_failures = 0;
                             t.rung = 0;
                             t.signature_history.clear();
+                            // the ladder reads these too; keeping them sends the first new
+                            // failure straight back to needs_human
+                            t.class_counts.clear();
+                            t.conflict_requeues = 0;
                         }
                     }
                     schedule::propagate_blocked(&mut s);
