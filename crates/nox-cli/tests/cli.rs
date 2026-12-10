@@ -101,6 +101,27 @@ fn init_creates_structure_and_gitignore() {
 }
 
 #[test]
+fn init_fails_when_git_init_fails() {
+    let dir = scratch("init-badgit");
+    // a `.git` file that is not a gitfile: rev-parse says "not a repo", and `git init` exits 128
+    std::fs::write(dir.join(".git"), "garbage\n").unwrap();
+    let out = nox()
+        .args([
+            "--project",
+            dir.to_str().unwrap(),
+            "--json",
+            "init",
+            "--git-init",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    assert!(stdout.contains("GIT_INIT"), "{stdout}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn json_output_is_json_lines_no_human_text() {
     let dir = scratch("json");
     std::process::Command::new("git")
