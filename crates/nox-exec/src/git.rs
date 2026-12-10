@@ -2,6 +2,7 @@
 //! argv arrays; never shell strings; typed results; never pushes; never touches user's branch/tree;
 //! `reset_hard` only inside `.nox/worktrees`; F6 exit codes per docs/FACTS.md.
 
+use nox_protocol::spawn::plain_path;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,7 +37,12 @@ pub enum GitError {
 
 /// Run `git -C <dir> <args...>`. No shell. Returns typed result (does NOT error on nonzero; inspect `exit_code`).
 pub fn run(dir: &Path, args: &[&str]) -> std::io::Result<GitOut> {
-    let out = nox_protocol::spawn::output(Command::new("git").arg("-C").arg(dir).args(args))?;
+    let out = nox_protocol::spawn::output(
+        Command::new("git")
+            .arg("-C")
+            .arg(plain_path(dir))
+            .args(args),
+    )?;
     Ok(GitOut {
         exit_code: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -65,7 +71,7 @@ pub fn worktree_add(
     new_branch: bool,
     reference: &str,
 ) -> Result<GitOut> {
-    let p = path.to_string_lossy().to_string();
+    let p = plain_path(path).to_string_lossy().to_string();
     let args: Vec<String> = if new_branch {
         vec![
             "worktree".into(),
@@ -85,7 +91,7 @@ pub fn worktree_add(
 
 /// `git worktree add --detach <path> <commit>` (checkpoints/bisect).
 pub fn worktree_add_detached(dir: &Path, path: &Path, commit: &str) -> Result<GitOut> {
-    let p = path.to_string_lossy().to_string();
+    let p = plain_path(path).to_string_lossy().to_string();
     let out = run(dir, &["worktree", "add", "--detach", &p, commit])
         .map_err(|e| GitError::Spawn(e.to_string()))?;
     check(out, "worktree add --detach")
@@ -93,7 +99,7 @@ pub fn worktree_add_detached(dir: &Path, path: &Path, commit: &str) -> Result<Gi
 
 /// `git worktree remove [--force]`. dirty -> exit 128 unless force.
 pub fn worktree_remove(dir: &Path, path: &Path, force: bool) -> Result<GitOut> {
-    let p = path.to_string_lossy().to_string();
+    let p = plain_path(path).to_string_lossy().to_string();
     let mut args = vec!["worktree", "remove"];
     if force {
         args.push("--force");
@@ -130,7 +136,9 @@ pub fn commit_all(dir: &Path, message: &str, author: Option<&str>) -> Result<Str
         "add -A",
     )?;
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(["commit", "-q", "-m", message]);
+    cmd.arg("-C")
+        .arg(plain_path(dir))
+        .args(["commit", "-q", "-m", message]);
     if let Some((name, email)) = author.and_then(split_ident) {
         cmd.env("GIT_AUTHOR_NAME", name)
             .env("GIT_AUTHOR_EMAIL", email)

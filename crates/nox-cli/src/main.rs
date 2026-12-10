@@ -145,7 +145,9 @@ fn main() {
 
 fn real_main(cli: Cli) -> i32 {
     let json = cli.json;
-    let project = std::fs::canonicalize(&cli.project).unwrap_or(cli.project.clone());
+    let project = std::fs::canonicalize(&cli.project)
+        .map(|p| nox_protocol::spawn::plain_path(&p))
+        .unwrap_or(cli.project.clone());
     match cli.command.unwrap_or(Cmd::Status { run: None }) {
         Cmd::Version => {
             out(

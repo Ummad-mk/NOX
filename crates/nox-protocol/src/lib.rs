@@ -1111,6 +1111,21 @@ pub mod spawn {
         spawn(cmd)?.wait_with_output()
     }
 
+    /// `std::fs::canonicalize` returns `\\?\C:\...` on Windows. git (`worktree add`) and most
+    /// tools reject that form, so drop the prefix from plain drive paths before handing a path to
+    /// a child process. Other paths, and every path on Unix, come back unchanged.
+    pub fn plain_path(p: &std::path::Path) -> std::path::PathBuf {
+        #[cfg(windows)]
+        {
+            if let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                if rest.as_bytes().get(1) == Some(&b':') {
+                    return std::path::PathBuf::from(rest);
+                }
+            }
+        }
+        p.to_path_buf()
+    }
+
     /// Fire-and-wait without pipes (e.g. `kill`): nothing to inherit, so no lock needed.
     pub fn quiet_status(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
         cmd.stdin(Stdio::null())

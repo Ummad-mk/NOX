@@ -182,6 +182,9 @@ Right after a `nox run` dies via `std::process::exit` while worker threads are s
 - 2026-12-08, OpenCode 2.2.5 (Homebrew, macOS). `nox-cli-agent --profile opencode` ran `opencode run --format json --auto "<prompt>"` in a scratch repo and answered the JSON-RPC exchange: `initialize` → capabilities; `run_task` → one `progress` notification (`error: This API key has expired…`) and JSON-RPC error `-32006` (`AGENT_ENV`), which NOX classifies as ENV / `needs_human`.
 - Observed OpenCode events on this host: `step_start`, `error` (`error.type = provider.auth`, `error.message`). `text` / `tool_use` / `step_finish` are parsed but not yet observed live (see OPEN_QUESTIONS).
 
+## F14 — Windows: canonical paths break `git worktree add`: **VERIFIED (2026-12-10)**
+On Windows `std::fs::canonicalize` returns verbatim paths (`\\?\C:\...`). Git for Windows turns them into `//?/C:/...` and `git worktree add` fails with exit 128 ("could not create leading directories ... Invalid argument"). The CLI canonicalizes the project root, so every run on Windows failed at the integration worktree (76 of 188 tests). **Rule:** paths handed to git go through `nox_protocol::spawn::plain_path`, which drops the `\\?\` prefix from plain drive paths.
+
 ## Failure corpus (Phase 0 deliverable)
 **Real tool outputs, not hand-written.** `scripts/gen_corpus.sh` (git-bash) regenerates. `tests/corpus/<lang>/<name>.txt` + `<name>.expected.json` (`{"class":…}`). 
 - Languages: **python (9), rust (8), js (8), java (8), c (8), cpp (8)**. ≥8 each; covering **SYNTAX · missing import · TYPE · TEST_ASSERT · missing program (ENV)** + extras. 
