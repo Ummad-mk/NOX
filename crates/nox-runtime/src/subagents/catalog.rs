@@ -22,14 +22,18 @@ pub fn split_frontmatter(text: &str) -> (Fields, String) {
     let Some(rest) = text.strip_prefix("---\n") else {
         return (fields, text.trim().to_string());
     };
-    let (front, body) = match rest.find("\n---") {
-        Some(end) => {
-            let after = &rest[end + 4..];
-            let body = after.split_once('\n').map(|(_, b)| b).unwrap_or("");
-            (&rest[..end], body)
+    // empty frontmatter first: else the next `---` (a rule inside the body) closes it
+    let (front, body) = if let Some(after) = rest.strip_prefix("---") {
+        ("", after.trim_start_matches('-'))
+    } else {
+        match rest.find("\n---") {
+            Some(end) => {
+                let after = &rest[end + 4..];
+                let body = after.split_once('\n').map(|(_, b)| b).unwrap_or("");
+                (&rest[..end], body)
+            }
+            None => return (fields, text.trim().to_string()),
         }
-        None if rest.starts_with("---") => ("", rest[3..].trim_start_matches('-')),
-        None => return (fields, text.trim().to_string()),
     };
     let mut key: Option<String> = None;
     for line in front.lines() {
@@ -432,5 +436,20 @@ impl Diff {
 
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_frontmatter;
+
+    #[test]
+    fn empty_frontmatter_keeps_a_body_with_a_rule() {
+        let (f, body) = split_frontmatter("---\n---\nIntro\n---\nMore\n");
+        assert!(f.is_empty());
+        assert_eq!(body, "Intro\n---\nMore");
+        let (f, body) = split_frontmatter("---\nname: a\n---\nIntro\n---\nMore\n");
+        assert_eq!(f["name"], "a");
+        assert_eq!(body, "Intro\n---\nMore");
     }
 }
