@@ -534,6 +534,9 @@ pub fn main_with_args(args: &[String]) -> i32 {
             ),
         }
     }
+    // stdin closed without `shutdown` (NOX was killed): the agent runs in its own process group,
+    // so nothing else would stop it from editing the worktree
+    kill_group(pgid.load(Ordering::SeqCst), true);
     if let Some(w) = worker {
         let deadline = Instant::now() + Duration::from_millis(100);
         while !w.is_finished() && Instant::now() < deadline {
