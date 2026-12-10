@@ -86,6 +86,7 @@ pub fn scaffold_files(design: &Design) -> Vec<(String, String)> {
 }
 
 /// Paths that already exist (in the user's project or at the integration base) with different content.
+/// Line endings do not count: with `core.autocrlf=true` a checkout holds CRLF copies of LF blobs.
 pub fn scaffold_conflicts(
     project_root: &Path,
     worktree: Option<&Path>,
@@ -100,7 +101,7 @@ pub fn scaffold_conflicts(
         let differs = candidates.iter().any(|p| {
             p.exists()
                 && std::fs::read_to_string(p)
-                    .map(|c| c != content)
+                    .map(|c| c.replace("\r\n", "\n") != content.replace("\r\n", "\n"))
                     .unwrap_or(true)
         });
         if differs {
@@ -200,6 +201,16 @@ pub fn commit_scaffold(
             std::fs::remove_file(&dest).ok();
             std::fs::rename(&tmp, &dest)
         })?;
+    }
+    // every file was already there with this content: nothing to commit, the base is the scaffold.
+    // Ask the index, not `status`: with core.autocrlf=true an LF rewrite of a CRLF checkout shows
+    // as modified until it is staged.
+    let staged = |args: &[&str]| git::run(worktree, args).is_ok_and(|o| o.ok());
+    if staged(&["add", "-A"]) && staged(&["diff", "--cached", "--quiet"]) {
+        return Ok(ScaffoldCommit {
+            commit: git::rev_parse(worktree, "HEAD")?,
+            files,
+        });
     }
     let commit = git::commit_all(worktree, SCAFFOLD_COMMIT_MESSAGE, Some(NOX_AUTHOR))?;
     Ok(ScaffoldCommit { commit, files })
