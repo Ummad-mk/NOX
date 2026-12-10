@@ -383,6 +383,55 @@ fn p10_adapter_crash_with_three_in_flight() {
     assert_eq!(of_type(&lines, "attempt_failed", "T2")[0]["class"], "INFRA");
 }
 
+/// P8: an agent that runs out of memory lowers the cap from 2 to 1. Its retry and every later task
+/// run one at a time, and the run folded again from the log (as `nox resume` does) keeps the cap.
+#[test]
+fn p08_oom_lowers_the_cap_to_one() {
+    let p = project("p08", &[]);
+    p.config(2, "");
+    p.script(json!({
+        "T1": [
+            {"delay_ms": 300, "crash": true, "stderr": "MemoryError: out of memory"},
+            writes(10, &[("a.txt", "a\n")])
+        ],
+        "T2": [writes(1500, &[("b.txt", "b\n")])],
+        "T3": [writes(300, &[("c.txt", "c\n")])],
+        "T4": [writes(300, &[("d.txt", "d\n")])],
+    }));
+    let run = p.seed(vec![
+        task("T1", &["a.txt"], &[]),
+        task("T2", &["b.txt"], &[]),
+        task("T3", &["c.txt"], &[]),
+        task("T4", &["d.txt"], &[]),
+    ]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert_eq!(of_type(&lines, "attempt_failed", "T1")[0]["class"], "OOM");
+    assert!(of_type(&lines, "notify", "")
+        .iter()
+        .any(|l| l["message"] == "out of memory: at most 1 agent(s) at once from now on"));
+    // an OOM is a counted attempt, unlike an INFRA crash
+    assert_eq!(p.tasks()["T1"], ("done".into(), 1, 2));
+    let calls = p.calls();
+    let oom_at = calls.iter().find(|c| c.outcome == "crash").unwrap().end_ms;
+    for c in calls.iter().filter(|c| c.start_ms >= oom_at) {
+        let overlapping: Vec<&str> = calls
+            .iter()
+            .filter(|o| !std::ptr::eq(*o, c) && o.start_ms < c.end_ms && c.start_ms < o.end_ms)
+            .map(|o| o.task.as_str())
+            .collect();
+        assert!(
+            overlapping.is_empty(),
+            "{} ran with {overlapping:?}",
+            c.task
+        );
+    }
+    let store = nox_runtime::Store::open_readonly(p.dir.join(".nox/nox.db")).unwrap();
+    let core = nox_runtime::exec::initial_state(&p.dir, run).config;
+    let loaded = nox_runtime::exec::load(&store, None, run, core).unwrap();
+    assert_eq!(loaded.state.run.dynamic_cap, 1);
+}
+
 fn i12_project(name: &str) -> (Proj, i64) {
     let p = project(name, &[]);
     p.config(2, "");

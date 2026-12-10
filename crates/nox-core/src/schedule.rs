@@ -206,29 +206,39 @@ pub fn tick_with(state: &State, now: &Timestamp, memo: &mut SchedMemo) -> Vec<Co
             });
             continue;
         };
-        // starvation guard: while a reservation exists, others competing for its endpoint wait
-        if let Some(h) = &memo.head_reservation {
-            if h != &t.id {
-                let competes = state
-                    .tasks
-                    .get(h)
-                    .and_then(|ht| ht.model_id.as_deref())
-                    .map(|m| m == model)
-                    .unwrap_or(true);
-                if competes {
-                    continue;
+        let extra = granted_slots.get(&model).copied().unwrap_or(0);
+        let need = crate::ledger::grant_ram(state, &model, extra as usize);
+        // starvation guard (spec 8.3): while a reservation exists, others competing for a resource
+        // it is missing wait: its endpoint, or RAM, which every local endpoint shares. RAM is only
+        // saved up while a grant holds some: with none, waiting frees nothing and would stall the run
+        if let Some(h) = memo.head_reservation.as_deref().filter(|h| *h != t.id) {
+            let competes = match state.tasks.get(h).and_then(|ht| ht.model_id.as_deref()) {
+                Some(m) => {
+                    let h_need = crate::ledger::grant_ram(
+                        state,
+                        m,
+                        granted_slots.get(m).copied().unwrap_or(0) as usize,
+                    );
+                    let ram_held = granted_ram > 0
+                        || state
+                            .tasks
+                            .values()
+                            .any(|u| u.granted && u.granted_ram_mb > 0);
+                    m == model
+                        || (need > 0
+                            && h_need > 0
+                            && ram_held
+                            && !crate::ledger::ram_fits(state, granted_ram, h_need))
                 }
+                None => true,
+            };
+            if competes {
+                continue;
             }
         }
-        let extra = granted_slots.get(&model).copied().unwrap_or(0);
         let used = slots_in_use(state, &model) + extra;
         let slot_ok = used < slots_for(state, &model);
         let held = crate::capacity::hold(state, &model, now_ms, extra);
-        let need = crate::ledger::grant_ram(
-            state,
-            &model,
-            granted_slots.get(&model).copied().unwrap_or(0) as usize,
-        );
         let ram_ok = crate::ledger::ram_fits(state, granted_ram, need);
         let locks_ok = t.locks.iter().all(|l| {
             !state

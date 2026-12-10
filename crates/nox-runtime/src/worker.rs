@@ -455,6 +455,14 @@ fn pipeline(job: &AttemptJob, send: &dyn Fn(Vec<EventPayload>)) {
                 RunOutcome::Crashed { stderr_tail } => stderr_tail.clone(),
                 _ => String::new(),
             };
+            // the agent ran out of memory: a counted failure that lowers the cap, not a free restart
+            if matches!(o, RunOutcome::Crashed { .. }) && classify::is_oom(&detail) {
+                send(vec![
+                    finished(AdapterRunStatus::Crashed, &detail),
+                    failure(FailureClass::Oom, "OOM:adapter", &detail),
+                ]);
+                return;
+            }
             let sig = match &o {
                 RunOutcome::RpcError(e) => format!("INFRA:rpc{}", e.code),
                 _ => "INFRA:adapter_crashed".into(),

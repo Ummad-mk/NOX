@@ -464,6 +464,17 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                     s.endpoints.entry(e).or_default().failures += 1;
                 }
             }
+            // spec 2.11.3 / 8.9: an OOM runs fewer agents at once for the rest of the run
+            if *class == FailureClass::Oom && s.run.dynamic_cap > 1 {
+                s.run.dynamic_cap -= 1;
+                out.push(Command::Notify {
+                    level: "warn".into(),
+                    message: format!(
+                        "out of memory: at most {} agent(s) at once from now on",
+                        s.run.dynamic_cap
+                    ),
+                });
+            }
             if let Some(id) = event.task_id.clone() {
                 let max_att = s.config.max_attempts_per_task.max(1);
                 let max_infra = s.config.max_infra_failures.max(1);

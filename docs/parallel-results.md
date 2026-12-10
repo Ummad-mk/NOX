@@ -79,6 +79,8 @@ integration head and that every task it vouches for had merged by then.
 | P3 merge conflict, requeue, hard edge | `merge_queue::conflict_names_the_merged_partner_and_leaves_the_branch_clean`, `nox-core parallel::conflict_policy_requeues_then_hard_edge_then_needs_human`, `merge_queue::foreign_commit_on_integration_is_divergence` |
 | P4 semantic conflict after rebase | `scenarios::p04_semantic_conflict_reruns_on_the_new_head`, `merge_queue::red_post_rebase_checks_bounce_the_item_as_integration_failure` |
 | P5 bisect among 5 merges, reset | `scenarios::p05_bisect_finds_the_culprit_among_five_merges`, `checkpoints::red_checkpoint_bisects_resets_and_reruns_only_the_culprit` |
+| P7 starvation: a big task gets RAM before a stream of small ones | `nox-core parallel::starvation_guard_reserves_for_the_big_task`, `nox-core parallel::starvation_guard_saves_ram_for_a_big_task_on_another_endpoint` |
+| P8 OOM lowers the cap to 1 | `scenarios::p08_oom_lowers_the_cap_to_one`, `nox-core parallel::oom_lowers_the_dynamic_cap_to_one` |
 | P9 soft / hard pause | `parallel_run::soft_pause_lets_running_work_finish_then_resume_completes`, `parallel_run::hard_pause_cancels_without_counting`, `failures::ctrl_c_cancels_pauses_and_exits_130` |
 | P10 crash with 3 in flight | `scenarios::p10_adapter_crash_with_three_in_flight` |
 | P12 shared lock never overlaps | `parallel_run::overlapping_writes_and_shared_locks_never_run_together` |

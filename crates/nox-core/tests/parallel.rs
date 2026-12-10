@@ -812,6 +812,173 @@ fn starvation_guard_reserves_for_the_big_task() {
     assert_eq!(memo.head_reservation, None);
 }
 
+/// P7 with RAM (spec 8.3): a big local task waits for RAM that small tasks on another local
+/// endpoint keep taking. Once it is the head reservation they wait as well (a cloud task, which
+/// needs no RAM, does not), and it starts as soon as enough RAM is free.
+#[test]
+fn starvation_guard_saves_ram_for_a_big_task_on_another_endpoint() {
+    use nox_core::state::{EndpointCfg, EndpointKind};
+    let mut s = State::new(1);
+    s.run.status = RunStatus::Running;
+    s.config.max_parallel_agents = 8;
+    s.run.dynamic_cap = 8;
+    s.config.starvation_ticks = 3;
+    s.resource_snapshot.free_ram_mb = 4_000;
+    s.config.min_free_ram_mb = 0;
+    // big: 3000 MB to load its model; small: 4k context over 4 slots → 1000 MB of KV per grant
+    let endpoints = [
+        (
+            "big",
+            1,
+            EndpointCfg {
+                kind: EndpointKind::Local,
+                ram_base_mb: 3_000,
+                ..Default::default()
+            },
+        ),
+        (
+            "small",
+            4,
+            EndpointCfg {
+                kind: EndpointKind::Local,
+                context_window_tokens: 4_000,
+                ram_per_1k_ctx_mb: 1_000,
+                ..Default::default()
+            },
+        ),
+        (
+            "cloud",
+            4,
+            EndpointCfg {
+                kind: EndpointKind::Cloud,
+                ..Default::default()
+            },
+        ),
+    ];
+    for (id, slots, cfg) in endpoints {
+        s.config.endpoint_slots.insert(id.into(), slots);
+        s.config.endpoints.insert(id.into(), cfg);
+    }
+    let task = |id: &str, model: &str, difficulty| {
+        let mut t = TaskState::new(id, TaskKind::Implement, "c", difficulty, vec![]);
+        t.status = TaskStatus::Ready;
+        t.files_write = vec![format!("{id}.py")];
+        t.model_id = Some(model.into());
+        t
+    };
+    // two small tasks run and hold 2000 MB: the big task does not fit, one more small one does
+    for (seq, id) in [(1, "R1"), (2, "R2")] {
+        let mut t = task(id, "small", 1);
+        t.status = TaskStatus::Running;
+        t.granted = true;
+        t.granted_ram_mb = 1_000;
+        t.grant_seq = seq;
+        s.tasks.insert(id.into(), t);
+    }
+    for t in [
+        task("BIG", "big", 5),
+        task("S1", "small", 1),
+        task("C1", "cloud", 1),
+    ] {
+        s.tasks.insert(t.id.clone(), t);
+    }
+    for t in s.tasks.values() {
+        s.router_decisions
+            .insert(t.id.clone(), t.model_id.clone().unwrap());
+    }
+    let tick = |s: &State, memo: &mut SchedMemo| {
+        let mut ids: Vec<String> = schedule::tick_with(s, &"now".into(), memo)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::DispatchTask { task_id, .. } => Some(task_id),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    let end = |s: &mut State, id: &str| {
+        let t = s.tasks.get_mut(id).unwrap();
+        t.granted = false;
+        t.status = TaskStatus::Done;
+    };
+    let mut memo = SchedMemo::default();
+    assert_eq!(tick(&s, &mut memo), ["C1", "S1"]);
+    assert_eq!(tick(&s, &mut memo), ["C1", "S1"]);
+    // third skip: BIG is the head reservation and S1 no longer takes the RAM it is missing
+    assert_eq!(tick(&s, &mut memo), ["C1"]);
+    assert_eq!(memo.head_reservation.as_deref(), Some("BIG"));
+    assert_eq!(tick(&s, &mut memo), ["C1"]);
+    // R1 ends: 3000 MB free, enough for BIG (and then not for S1)
+    let before = s.clone();
+    end(&mut s, "R1");
+    assert_eq!(tick(&s, &mut memo), ["BIG", "C1"]);
+    assert_eq!(memo.head_reservation, None);
+    // no grant holds RAM and BIG still does not fit: waiting would free nothing, so S1 runs
+    let mut s = before;
+    end(&mut s, "R1");
+    end(&mut s, "R2");
+    s.resource_snapshot.free_ram_mb = 2_500;
+    let mut memo = SchedMemo {
+        head_reservation: Some("BIG".into()),
+        ..Default::default()
+    };
+    assert_eq!(tick(&s, &mut memo), ["C1", "S1"]);
+}
+
+/// P8 (spec 2.11.3, 8.9): every OOM lowers the agent cap by one, never below 1, for the rest of
+/// the run, and says so.
+#[test]
+fn oom_lowers_the_dynamic_cap_to_one() {
+    let tasks: Vec<SimTask> = (0..3)
+        .map(|i| SimTask {
+            deps: vec![],
+            writes: vec![i],
+            lock: None,
+            difficulty: 2,
+        })
+        .collect();
+    let mut sim = setup(
+        &tasks,
+        SimCfg {
+            cap: 3,
+            endpoints: vec![3],
+            fail_pct: 0,
+            infra_pct: 0,
+            seed: 7,
+        },
+    );
+    while sim.tick() {}
+    let running: Vec<String> = sim
+        .s
+        .tasks
+        .values()
+        .filter(|t| t.status == TaskStatus::Running)
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(running.len(), 3);
+    for (i, (id, cap)) in running.iter().zip([2, 1, 1]).enumerate() {
+        let cmds = sim.apply(
+            Some(id),
+            Some(1),
+            EventPayload::FailureClassified {
+                class: FailureClass::Oom,
+                signature: "OOM:adapter".into(),
+                evidence_excerpt: "MemoryError".into(),
+            },
+        );
+        assert_eq!(sim.s.run.dynamic_cap, cap);
+        let told = cmds
+            .iter()
+            .any(|c| matches!(c, Command::Notify { message, .. } if message.starts_with("out of memory")));
+        // the third OOM changes nothing: the cap is already 1
+        assert_eq!(told, i < 2, "{id}: {cmds:?}");
+    }
+    // the three retries now run one at a time
+    while sim.tick() {}
+    assert_eq!(schedule::in_flight(&sim.s), 1);
+}
+
 #[test]
 fn failure_free_run_completes_everything_in_parallel() {
     let tasks: Vec<SimTask> = (0..6)
