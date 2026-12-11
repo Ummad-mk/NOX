@@ -13,7 +13,7 @@
 //! ```
 //! Step keys: `delay_ms`, `progress` (messages sent during the delay), `write` {path: content},
 //! `delete` [paths], `symlink` {link: target}, `status` completed|gave_up|error, `summary`,
-//! `crash` (exit without answering; `stderr_noise` bytes of stderr first), `hang` (never answer, ignore cancel), `rpc_error` {code,message,data}, `tokens` (reported in the result).
+//! `crash` (exit without answering; `stderr_noise` bytes and the `stderr` line first), `hang` (never answer, ignore cancel), `rpc_error` {code,message,data}, `tokens` (reported in the result).
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,6 +59,9 @@ pub struct Step {
     /// bytes of noise written to stderr before a `crash`
     #[serde(default)]
     pub stderr_noise: usize,
+    /// a line written to stderr before a `crash` (e.g. an out-of-memory message)
+    #[serde(default)]
+    pub stderr: Option<String>,
     #[serde(default)]
     pub hang: bool,
     #[serde(default)]
@@ -248,6 +251,9 @@ fn run_task(
         log_call(log_file, task, attempt, start, "crash");
         let line = "mock-adapter: noise noise noise noise noise noise noise noise noise noise";
         for _ in 0..step.stderr_noise.div_ceil(line.len() + 1) {
+            eprintln!("{line}");
+        }
+        if let Some(line) = &step.stderr {
             eprintln!("{line}");
         }
         eprintln!("mock-adapter: scripted crash for {task} attempt {attempt}");

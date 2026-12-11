@@ -114,6 +114,8 @@ pub fn load(
     let events = store.events_since(run_id, 0, None)?;
     let mut state = State::new(run_id);
     state.config = core;
+    // the log lowers it after an OOM (FailureClassified), so it starts at the configured cap
+    state.run.dynamic_cap = state.config.max_parallel_agents;
     let mut cards = BTreeMap::new();
     let mut integration = None;
     let mut goal = String::new();
@@ -169,7 +171,6 @@ pub fn load(
             _ => {}
         }
     }
-    state.run.dynamic_cap = state.config.max_parallel_agents;
     Ok(Loaded {
         run_id,
         state,

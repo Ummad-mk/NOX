@@ -252,6 +252,15 @@ fn run_timeout(mut cmd: Command, timeout: Duration) -> (Option<i32>, String, boo
     };
     let mut output = String::from_utf8_lossy(&oh.join().unwrap_or_default()).into_owned();
     output.push_str(&String::from_utf8_lossy(&eh.join().unwrap_or_default()));
+    // the Linux OOM killer ends a process with SIGKILL and prints nothing itself: say what a shell
+    // would, so the classifier's OOM rule (`Killed`) sees it
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if !timed_out && status.and_then(|s| s.signal()) == Some(9) {
+            output.push_str("\nKilled (signal 9)\n");
+        }
+    }
     let code = if timed_out {
         None
     } else {

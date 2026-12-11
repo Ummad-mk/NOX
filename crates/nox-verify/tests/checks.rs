@@ -118,3 +118,18 @@ fn cwd_cannot_escape_and_timeout_is_reported() {
     );
     assert!(start.elapsed().as_secs() < 5);
 }
+
+/// The Linux OOM killer ends a process with SIGKILL and prints nothing: the check output still says
+/// `Killed`, which the classifier reads as OOM.
+#[cfg(unix)]
+#[test]
+fn a_check_killed_by_sigkill_says_killed() {
+    let d = dir("sigkill");
+    let a = allowed();
+    let out = run_checks(
+        &[cmd("c1", OracleTier::O1, &["sh", "-c", "kill -9 $$"])],
+        &cfg(&d, &a, 0),
+    );
+    assert_eq!(out[0].status, CheckStatus::Fail);
+    assert!(out[0].output.contains("Killed"), "{}", out[0].output);
+}

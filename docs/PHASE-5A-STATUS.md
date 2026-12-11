@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-10:** **5a.1–5a.6** are merged into `main` (PR #5 for 5a.6). **5a.7–5a.13** are not started.
+**As of 2026-12-10:** **5a.1–5a.6** are merged into `main` (PR #5 for 5a.6). **5a.7** is in PR #27. **5a.8–5a.13** are not started.
 
 ---
 
@@ -16,6 +16,7 @@ Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + re
 | `phase-5a.4` | Planner-selectable `subagent` / `skills` on `TaskCard`, catalog in decompose prompt, scored role resolver, task-mode preamble |
 | `phase-5a.5` | Resource ledger (local/cloud, RAM per grant), check-set RAM wait, idle guard + `waiting_for_ram`, I5 + P6; `NOX_FAKE_FREE_RAM_FILE` |
 | `phase-5a.6` | Cloud capacity: rpm / tpm / daily token buckets, Retry-After backoff, circuit breaker, reroute via `SelectModel`, P11 |
+| `phase-5a.7` | OOM lowers `dynamic_cap` by 1 (min 1) for the rest of the run, also after resume; adapter crash with OOM text and SIGKILLed checks classify as OOM; starvation guard also holds RAM across local endpoints; P7 + P8 |
 
 Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circuit breaker, reroute), P11` (merged to `main` in PR #5).
 
@@ -26,13 +27,6 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 ---
 
 ## Remaining
-
-### 5a.7 OOM, dynamic cap, starvation (P7, P8)
-
-- Detect OOM (SIGKILL + low RAM, OOM markers, sampler below floor) → classify OOM
-- On OOM: `dynamic_cap = max(1, dynamic_cap − 1)`, event + notify, ladder retry
-- Optional `cap_recover_after_merges` (default off)
-- Tests: P7 starvation dispatch; P8 OOM lowers cap to 1
 
 ### 5a.8 Merge throughput: impacted checks, check cache, shared caches
 
@@ -89,7 +83,7 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 | 5a.4 Planner subagent/skills | Done (pushed) |
 | 5a.5 Resource ledger + P6 | Done (pushed) |
 | 5a.6 Cloud capacity + P11 | Done (merged, PR #5) |
-| 5a.7 OOM / P7 / P8 | Remaining |
+| 5a.7 OOM / P7 / P8 | Done (PR #27) |
 | 5a.8 Impacted checks / cache | Remaining |
 | 5a.9 Checkpoint / bisect / S10 | Remaining |
 | 5a.10 In-flight / O3 / frozen | Remaining |

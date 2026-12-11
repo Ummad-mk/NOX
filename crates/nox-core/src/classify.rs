@@ -424,6 +424,11 @@ pub fn class_name(c: FailureClass) -> &'static str {
     }
 }
 
+/// The output shows an out-of-memory failure (the classifier's OOM rule).
+pub fn is_oom(output: &str) -> bool {
+    any_match(&load_rules().oom, output)
+}
+
 pub fn not_implemented_markers() -> Vec<String> {
     load_rules().not_implemented
 }
