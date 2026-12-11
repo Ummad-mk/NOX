@@ -257,25 +257,43 @@ fn p1_project(name: &str, slots: u32) -> (Proj, i64, Duration) {
 /// sequential run, and at least 1.7× faster than `max_parallel_agents = 1`.
 #[test]
 fn p01_parallel_speedup_and_same_tree_as_sequential() {
-    let (seq, seq_run, seq_wall) = p1_project("p01-seq", 1);
+    // P1's 1.7x assumes agent time dominates. On Windows, `git worktree add` + merge cost about
+    // 1.7 s per task under the git mutex, as much as the 1.5 s task, so the ceiling is lower there
+    let min = if cfg!(windows) { 1.3 } else { 1.7 };
+    // wall time on a shared CI runner is noisy: a slow spell during one of the two runs can hide
+    // the speedup (0.67x once on windows-latest, for code that passed on the next commit). A
+    // scheduler that does not run tasks in parallel misses `min` on every attempt, so retrying
+    // keeps the check
+    let mut speedups = Vec::new();
+    for attempt in 1..=3 {
+        let speedup = p01_speedup(attempt);
+        speedups.push(speedup);
+        if speedup >= min {
+            return;
+        }
+    }
+    panic!("speedup below {min}x on every attempt: {speedups:.2?}");
+}
+
+/// One P1 measurement: the sequential and the 2-slot run, with the checks that must hold every
+/// time; returns the speedup.
+fn p01_speedup(attempt: u32) -> f64 {
+    let (seq, seq_run, seq_wall) = p1_project(&format!("p01-seq-{attempt}"), 1);
     let seq_tree = tree(&seq, seq_run);
     assert_eq!(max_concurrency(&seq.calls()), 1);
     drop(seq);
-    let (par, par_run, par_wall) = p1_project("p01-par", 2);
+    let (par, par_run, par_wall) = p1_project(&format!("p01-par-{attempt}"), 2);
     let calls = par.calls();
     assert_eq!(calls.len(), 4);
     assert_eq!(max_concurrency(&calls), 2, "{calls:#?}");
     assert_eq!(tree(&par, par_run), seq_tree, "same final tree");
     let speedup = seq_wall.as_secs_f64() / par_wall.as_secs_f64();
     println!(
-        "P1 sequential {:.2}s, 2 slots {:.2}s, speedup {speedup:.2}x",
+        "P1 attempt {attempt}: sequential {:.2}s, 2 slots {:.2}s, speedup {speedup:.2}x",
         seq_wall.as_secs_f64(),
         par_wall.as_secs_f64()
     );
-    // P1's 1.7x assumes agent time dominates. On Windows, `git worktree add` + merge cost about
-    // 1.7 s per task under the git mutex, as much as the 1.5 s task, so the ceiling is lower there
-    let min = if cfg!(windows) { 1.3 } else { 1.7 };
-    assert!(speedup >= min, "speedup {speedup:.2}x < {min}x");
+    speedup
 }
 
 /// P4: B's checks pass on its own base but fail after A merges (B reads A's file) → post-rebase
