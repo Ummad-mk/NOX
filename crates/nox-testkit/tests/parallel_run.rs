@@ -220,8 +220,8 @@ fn hard_pause_cancels_without_counting() {
     let p = project("hardpause", &[]);
     p.config(2, "");
     p.script(json!({
-        "T1": [writes(3000, &[("a.txt", "a\n")]), writes(50, &[("a.txt", "a\n")])],
-        "T2": [writes(3000, &[("b.txt", "b\n")]), writes(50, &[("b.txt", "b\n")])],
+        "T1": [writes(10_000, &[("a.txt", "a\n")]), writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(10_000, &[("b.txt", "b\n")]), writes(50, &[("b.txt", "b\n")])],
     }));
     p.seed(vec![
         task("T1", &["a.txt"], &[]),
@@ -230,7 +230,10 @@ fn hard_pause_cancels_without_counting() {
     let started = std::time::Instant::now();
     let (code, lines) = run_pausing(&p, true, 300);
     assert_eq!(code, 5, "{lines:#?}");
-    assert!(started.elapsed() < std::time::Duration::from_millis(2900));
+    // cancelled, not waited for: well under the 10 s the agents would take, with room for slow
+    // worktree setup and cleanup on Windows runners
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
     let t = p.tasks();
     assert_eq!(t["T1"], ("ready".into(), 0, 1));
     assert!(
