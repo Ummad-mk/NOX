@@ -112,9 +112,33 @@ pub struct Loaded {
     pub goal: String,
     /// design acceptance checks (final acceptance)
     pub acceptance: Vec<Acceptance>,
+    /// the design's contracts (O3 signature checks, in-flight rule)
+    pub contracts: Vec<Contract>,
     pub groups: Vec<TaskGroup>,
     /// the last event that moved the integration head was `IntegrationReset`
     pub reset_last: bool,
+}
+
+/// Paths of the design's stubs (the frozen interfaces of `read_write_overlap = "allow_frozen"`),
+/// from the last valid `DesignReceived`. Every fold of the log needs them: the reducer checks the
+/// conflict rule too.
+fn stub_paths(events: &[Event], artifacts: Option<&ArtifactStore>) -> Vec<String> {
+    let design = events.iter().rev().find_map(|e| match &e.payload {
+        EventPayload::DesignReceived {
+            parsed_artifact: Some(h),
+            lint_errors,
+            ..
+        } if lint_errors.is_empty() => {
+            serde_json::from_slice::<serde_json::Value>(&artifacts?.get(h).ok()?).ok()
+        }
+        _ => None,
+    });
+    design
+        .and_then(|v| v["stubs"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s["path"].as_str().map(String::from))
+        .collect()
 }
 
 pub fn load(
@@ -126,12 +150,14 @@ pub fn load(
     let events = store.events_since(run_id, 0, None)?;
     let mut state = State::new(run_id);
     state.config = core;
+    state.config.frozen = stub_paths(&events, artifacts);
     // the log lowers it after an OOM (FailureClassified), so it starts at the configured cap
     state.run.dynamic_cap = state.config.max_parallel_agents;
     let mut cards = BTreeMap::new();
     let mut integration = None;
     let mut goal = String::new();
     let mut acceptance = Vec::new();
+    let mut contracts = Vec::new();
     let mut groups = Vec::new();
     let mut reset_last = false;
     let json_of = |h: &Option<String>| -> Option<serde_json::Value> {
@@ -149,6 +175,7 @@ pub fn load(
                 if let Some(v) = json_of(parsed_artifact) {
                     acceptance =
                         serde_json::from_value(v["acceptance"].clone()).unwrap_or_default();
+                    contracts = serde_json::from_value(v["contracts"].clone()).unwrap_or_default();
                 }
             }
             EventPayload::PlanReceived {
@@ -191,6 +218,7 @@ pub fn load(
         integration,
         goal,
         acceptance,
+        contracts,
         groups,
         reset_last,
     })
@@ -226,6 +254,7 @@ struct Engine<'o> {
     stub_hits: BTreeMap<(String, u32), Vec<String>>,
     interrupted: bool,
     acceptance: Vec<Acceptance>,
+    contracts: Vec<Contract>,
     groups: Vec<TaskGroup>,
     ckpt_pending: bool,
     ckpt_n: u32,
@@ -1055,7 +1084,13 @@ impl Engine<'_> {
             },
         );
         let (setup_files, env) = (inst.setup_files, inst.env);
-        let text = prompt::render_task_prompt(&card, inst.preamble.as_deref(), context.as_deref());
+        let in_flight = nox_core::inflight::interfaces(&self.state, task_id, &self.contracts);
+        let text = prompt::render_task_prompt(
+            &card,
+            inst.preamble.as_deref(),
+            context.as_deref(),
+            &in_flight,
+        );
         let prompt_hash = self
             .artifacts
             .put(text.as_bytes(), "prompt")
@@ -2051,6 +2086,9 @@ fn start(
         run_all_checks: cfg.verification.run_all_checks,
         shared_env: expand_root(&cfg.verification.shared_env, root),
         cache_dir: Some(root.join(".nox/cache/checks").join(format!("R{run_id}"))),
+        sig: Some(Arc::new(crate::sigcheck::DesignContracts(
+            loaded.contracts.clone(),
+        ))),
         sem: Arc::new(Semaphore::new(cfg.parallel.max_parallel_checks as usize)),
         artifacts_dir: root.join(".nox/artifacts"),
         min_free_ram_mb: cfg.parallel.min_free_ram_mb,
@@ -2098,6 +2136,7 @@ fn start(
         stub_hits: BTreeMap::new(),
         interrupted: false,
         acceptance: loaded.acceptance,
+        contracts: loaded.contracts,
         groups: loaded.groups,
         ckpt_pending: false,
         ckpt_n: 0,
@@ -2598,6 +2637,13 @@ pub fn initial_state(root: &Path, run_id: i64) -> State {
     let mut s = State::new(run_id);
     s.config = core_config(&cfg, &backends::resolve(&cfg));
     s.run.dynamic_cap = s.config.max_parallel_agents;
+    if let (Ok(store), Ok(artifacts)) = (
+        Store::open_readonly(root.join(".nox/nox.db")),
+        ArtifactStore::new(root.join(".nox/artifacts")),
+    ) {
+        let events = store.events_since(run_id, 0, None).unwrap_or_default();
+        s.config.frozen = stub_paths(&events, Some(&artifacts));
+    }
     s
 }
 

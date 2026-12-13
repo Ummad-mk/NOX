@@ -126,7 +126,7 @@ impl Sim {
         for (i, a) in active.iter().enumerate() {
             for b in &active[i + 1..] {
                 assert!(
-                    !schedule::conflicts(a, b, true),
+                    !schedule::conflicts(a, b, &s.config),
                     "I3: {} and {} active together",
                     a.id,
                     b.id

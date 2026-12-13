@@ -20,11 +20,31 @@ pub fn seed_run_with(
     plan: &Plan,
     acceptance: &[Acceptance],
 ) -> Result<i64, String> {
+    seed_run_designed(root, goal, plan, acceptance, &[], &[])
+}
+
+/// [`seed_run_with`] with the design's contracts and the paths of its (frozen) stubs.
+pub fn seed_run_designed(
+    root: &Path,
+    goal: &str,
+    plan: &Plan,
+    acceptance: &[Acceptance],
+    contracts: &[Contract],
+    stubs: &[&str],
+) -> Result<i64, String> {
     let mut store = open_project_store(root).map_err(|e| e.to_string())?;
     let artifacts =
         nox_store::ArtifactStore::new(root.join(".nox/artifacts")).map_err(|e| e.to_string())?;
     let put = |v: serde_json::Value| artifacts.put(v.to_string().as_bytes(), "json").ok();
-    let design = put(serde_json::json!({ "acceptance": acceptance }));
+    let stubs: Vec<_> = stubs
+        .iter()
+        .map(|p| serde_json::json!({ "path": p }))
+        .collect();
+    let design = put(serde_json::json!({
+        "acceptance": acceptance,
+        "contracts": contracts,
+        "stubs": stubs,
+    }));
     let plan_json = put(serde_json::to_value(plan).map_err(|e| e.to_string())?);
     let run_id = store.max_run_id().map_err(|e| e.to_string())? + 1;
     let b = provision_branch(root, run_id, "HEAD").map_err(|e| e.to_string())?;

@@ -288,6 +288,36 @@ fn p_rules_each_failing_fixture() {
     assert!(has(&p, "P11"), "P11");
 }
 
+#[test]
+fn p11_auto_fix_adds_the_manifest_lock_once_and_the_plan_then_lints_clean() {
+    let d = valid_design();
+    let allowed: Vec<String> = ALLOWED.iter().map(|s| s.to_string()).collect();
+    let has = |p: &Plan, code: &str| {
+        plan::lint(p, &d, &lcfg(), &allowed)
+            .iter()
+            .any(|e| e.code == code)
+    };
+    let mut p = valid_plan();
+    p.tasks[0].files_write = vec!["web/package.json".into(), "Cargo.toml".into()];
+    assert!(has(&p, "P11"));
+    let (fixed, warns) = plan::auto_fix_p11(&p);
+    assert_eq!(warns.len(), 2, "{warns:?}");
+    assert!(warns.iter().all(|w| w.code == "P11"));
+    assert!(fixed.tasks[0]
+        .locks
+        .contains(&"file:package.json".to_string()));
+    assert!(fixed.tasks[0]
+        .locks
+        .contains(&"file:Cargo.toml".to_string()));
+    assert!(
+        !has(&fixed, "P11"),
+        "the fixed plan has nothing left to warn about"
+    );
+    let (again, warns) = plan::auto_fix_p11(&fixed);
+    assert!(warns.is_empty(), "fixing twice adds nothing: {warns:?}");
+    assert_eq!(again.tasks[0].locks, fixed.tasks[0].locks);
+}
+
 // proptest-style totality: fuzz arbitrary events through step; never panic; deterministic.
 proptest::proptest! {
     #[test]

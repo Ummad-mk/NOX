@@ -36,6 +36,7 @@ fn cfg<'a>(wt: &'a std::path::Path, allowed: &'a [String], flaky: u32) -> Verify
         run_all_checks: false,
         shared_env: &NO_ENV,
         cache: None,
+        sig: None,
     }
 }
 
@@ -227,4 +228,46 @@ fn shared_env_reaches_checks_and_a_checks_own_env_wins() {
         std::fs::read_to_string(d.join("out")).unwrap(),
         "shared,own"
     );
+}
+
+/// Answers every signature check with one fixed status.
+struct FixedSig(CheckStatus);
+
+impl nox_verify::SigCheck for FixedSig {
+    fn check(&self, contract: &str, _wt: &std::path::Path) -> (CheckStatus, String) {
+        (self.0, format!("verdict for {contract}"))
+    }
+}
+
+fn sig_check(id: &str, tier: OracleTier) -> Check {
+    Check::Signature {
+        id: id.into(),
+        tier,
+        contract: "C1".into(),
+    }
+}
+
+#[test]
+fn a_signature_check_without_a_checker_is_skipped_never_passed() {
+    let d = dir("sig-none");
+    let a = allowed();
+    let out = run_checks(&[sig_check("s", OracleTier::O3)], &cfg(&d, &a, 0));
+    assert_eq!(out[0].status, CheckStatus::Skipped);
+}
+
+#[test]
+fn a_signature_check_takes_the_checkers_verdict_and_fails_fast_like_any_check() {
+    let d = dir("sig-some");
+    let a = allowed();
+    let fail = FixedSig(CheckStatus::Fail);
+    let mut c = cfg(&d, &a, 0);
+    c.sig = Some(&fail);
+    let checks = vec![
+        sig_check("s", OracleTier::O3),
+        cmd("later", OracleTier::O4, &["true"]),
+    ];
+    let out = run_checks(&checks, &c);
+    assert_eq!(out.len(), 1, "O4 does not run after an O3 failure");
+    assert_eq!(out[0].status, CheckStatus::Fail);
+    assert_eq!(out[0].output, "verdict for C1");
 }

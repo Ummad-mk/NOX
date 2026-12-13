@@ -3,7 +3,8 @@
 //! starvation guard (`skipped_ticks` → `head_reservation`), endpoint capacity holds (buckets,
 //! backoff, circuit) and rerouting a task whose endpoint stays saturated.
 
-use crate::state::{State, TaskState};
+use crate::globs::overlap_is_frozen;
+use crate::state::{CoreConfig, State, TaskState};
 use nox_protocol::{Command, TaskStatus, Timestamp};
 use std::collections::BTreeMap;
 
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 pub use crate::globs::globs_may_overlap;
 
 /// `conflicts(T,U)` (NOX spec 8.2).
-pub fn conflicts(a: &TaskState, b: &TaskState, read_write_overlap_serialize: bool) -> bool {
+pub fn conflicts(a: &TaskState, b: &TaskState, cfg: &CoreConfig) -> bool {
     // 1. explicit edge
     if a.conflicts_with.iter().any(|x| x == &b.id) || b.conflicts_with.iter().any(|x| x == &a.id) {
         return true;
@@ -28,24 +29,19 @@ pub fn conflicts(a: &TaskState, b: &TaskState, read_write_overlap_serialize: boo
     if a.locks.iter().any(|l| b.locks.iter().any(|m| m == l)) {
         return true;
     }
-    // 4/5. read/write overlap
-    if read_write_overlap_serialize {
-        for r in &a.files_read {
-            for w in &b.files_write {
-                if globs_may_overlap(r, w) {
-                    return true;
-                }
-            }
-        }
-        for r in &b.files_read {
-            for w in &a.files_write {
-                if globs_may_overlap(r, w) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // 4/5. read/write overlap: `serialize` blocks any overlap, `allow_frozen` all but a frozen stub
+    let clash = |r: &str, w: &str| {
+        globs_may_overlap(r, w)
+            && (cfg.read_write_overlap_serialize
+                || (cfg.read_write_overlap_allow_frozen && !overlap_is_frozen(r, w, &cfg.frozen)))
+    };
+    let reads_other = |reader: &TaskState, writer: &TaskState| {
+        reader
+            .files_read
+            .iter()
+            .any(|r| writer.files_write.iter().any(|w| clash(r, w)))
+    };
+    reads_other(a, b) || reads_other(b, a)
 }
 
 /// `critical_path_weight(T)` = longest path through dependents among not-done, weighted by difficulty.
@@ -189,7 +185,7 @@ pub fn tick_with(state: &State, now: &Timestamp, memo: &mut SchedMemo) -> Vec<Co
         let blocked_by_conflict = active
             .iter()
             .chain(granted.iter())
-            .any(|u| u.id != t.id && conflicts(t, u, cfg.read_write_overlap_serialize));
+            .any(|u| u.id != t.id && conflicts(t, u, cfg));
         if blocked_by_conflict {
             *memo.skipped_ticks.entry(t.id.clone()).or_default() += 1;
             continue;

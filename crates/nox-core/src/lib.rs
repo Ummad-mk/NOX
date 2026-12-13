@@ -9,6 +9,7 @@ pub use nox_protocol;
 pub mod capacity;
 pub mod design;
 pub mod globs;
+pub mod inflight;
 pub mod invariants;
 pub mod ladder;
 pub mod ledger;

@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-13:** **5a.1–5a.9** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9). **5a.10–5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.9** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9). **5a.10** is built and in review. **5a.11–5a.13** are not started.
 
 ---
 
@@ -44,11 +44,12 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 
 ### 5a.10 Cross-agent consistency (8.10)
 
-- In-flight rule: readers of files being written get contract/stub signatures in the prompt
-- O3 `signature` checks (Python / TS/JS / Rust) in pre_merge and post_rebase
-- `allow_frozen` for stub read/write overlap
-- Planner lint: manifests need `file:<name>` locks
-- Tests: signature-only reader; signature fail before merge; frozen stubs concurrent
+- **Done:** in-flight rule: a reader of a file another active task writes gets that file's contract signatures in the prompt ("Being rewritten by other tasks right now"), never the body
+- **Done:** O3 `signature` checks for Python, Rust, JS, TS and TSX (tree-sitter, `nox-index`): functions and methods. They run in pre_merge, post_rebase and checkpoints; a mismatch is `CONTRACT_MISMATCH` and the retry prompt shows `expected: … / actual: …`. Other contract kinds and languages stay `skipped`
+- **Done:** `allow_frozen`: a read/write overlap is exempt only on a stub from `design.stubs`; everything else still serializes (before, `allow_frozen` switched the rule off)
+- **Done before:** manifests need `file:<name>` locks (P11 lint and planner auto-fix, Phase 3); 5a.10 adds the missing auto-fix test
+- **Done:** tests: signature fails before merge and the retry sees both signatures; drift merged by another task fails after the rebase; reader of a frozen stub runs beside its writer with signatures only; a non-stub still serializes; `serialize` still serializes stubs
+- **Open (Phase 5):** symbol index and repo map, class / data-model contracts, Java and C/C++
 
 ### 5a.11 Ladder R3 / R4 / R5 / R6 (S3)
 
@@ -86,7 +87,7 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 | 5a.7 OOM / P7 / P8 | Done (merged, PR #27) |
 | 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
 | 5a.9 Checkpoint / bisect / S10 | Done (merged, PR #33) |
-| 5a.10 In-flight / O3 / frozen | Remaining |
+| 5a.10 In-flight / O3 / frozen | Done (built, in review) |
 | 5a.11 Ladder R3–R6 / S3 | Remaining |
 | 5a.12 Efficiency / bench | Remaining |
 | 5a.13 Example / nightly / live / docs | Remaining |

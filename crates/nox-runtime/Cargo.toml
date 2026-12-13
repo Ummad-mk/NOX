@@ -9,6 +9,7 @@ blake3 = "1.8.9"
 libc = "0.2.191"
 nox-core = { version = "0.1.0", path = "../nox-core" }
 nox-exec = { version = "0.1.0", path = "../nox-exec" }
+nox-index = { version = "0.1.0", path = "../nox-index" }
 nox-intel = { version = "0.1.0", path = "../nox-intel" }
 nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
 nox-store = { version = "0.1.0", path = "../nox-store" }

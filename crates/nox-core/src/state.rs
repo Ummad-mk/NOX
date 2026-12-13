@@ -186,6 +186,9 @@ pub struct CoreConfig {
     pub max_tasks: u32,
     pub allowed_programs: Vec<String>,
     pub read_write_overlap_allow_frozen: bool,
+    /// paths of the design's stubs: the frozen interfaces `allow_frozen` lets readers overlap
+    #[serde(default)]
+    pub frozen: Vec<String>,
     pub cascade_abandon: bool,
     pub read_write_overlap_serialize: bool,
     pub reroute_after_ticks: u32,
@@ -262,6 +265,7 @@ impl Default for CoreConfig {
             max_tasks: 400,
             allowed_programs: vec![],
             read_write_overlap_allow_frozen: false,
+            frozen: vec![],
             cascade_abandon: false,
             read_write_overlap_serialize: true,
             reroute_after_ticks: 10,
