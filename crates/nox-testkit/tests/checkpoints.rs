@@ -32,8 +32,12 @@ fn of_type<'a>(lines: &'a [Value], ty: &str) -> Vec<&'a Value> {
 /// T1's check reads T2's file, so T2 can pass its own checks and still break T1: only a
 /// checkpoint sees it. T2's second attempt is fine.
 fn culprit_project(name: &str) -> (Proj, i64) {
+    culprit_project_with(name, 3)
+}
+
+fn culprit_project_with(name: &str, slots: u32) -> (Proj, i64) {
     let p = project(name, &[]);
-    p.config_with(3, "checkpoint_every_merges = 3", ALLOW_SH);
+    p.config_with(slots, "checkpoint_every_merges = 3", ALLOW_SH);
     p.script(json!({
         "T1": [writes(50, &[("a.txt", "a\n")])],
         "T2": [writes(400, &[("b.txt", "BROKEN\n")]), writes(50, &[("b.txt", "OK\n")])],
@@ -263,4 +267,188 @@ fn explain_then_retry_or_abandon_a_task_that_needs_a_human() {
     let r = nox_runtime::exec::replay(&p.dir);
     assert_eq!(r.code, 0, "{:?}", r.lines[0].json);
     assert_eq!(r.lines[0].json["deterministic"], true);
+}
+
+/// S10, sequential variant: with one agent slot the same culprit is found, reset and rerun.
+#[test]
+fn red_checkpoint_with_one_agent_slot_blames_the_same_culprit() {
+    let (p, run) = culprit_project_with("bisect-seq", 1);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let resets = of_type(&lines, "integration_reset");
+    assert_eq!(resets.len(), 1, "{lines:#?}");
+    assert_eq!(resets[0]["culprit"], "T2");
+    assert_culprit_run_finished(&p, run, &lines);
+}
+
+/// `nox-verify` reruns plain failures only, so a timeout is the checkpoint's own to rerun: T1's check
+/// times out the first time it runs in a checkpoint (or final) worktree and passes after that. T3
+/// is still running when the checkpoint after T2's merge starts.
+fn slow_once_project(name: &str, verification: &str) -> (Proj, i64) {
+    let p = project(name, &[]);
+    p.config_with(
+        1,
+        "checkpoint_every_merges = 2",
+        &format!("{ALLOW_SH}{verification}"),
+    );
+    p.script(json!({
+        "T1": [writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(50, &[("b.txt", "b\n")])],
+        "T3": [writes(900, &[("c.txt", "c\n")])],
+    }));
+    // 3 s: the check must also start and finish quickly on a slow CI runner
+    let mut slow = sh_check(
+        "T1-slow-once",
+        "case \"$PWD\" in *_ckpt-*|*_final*) test -f ../../../seen && exit 0; touch ../../../seen; exec sleep 20 ;; esac",
+    );
+    if let Check::Command { timeout_s, .. } = &mut slow {
+        *timeout_s = 3;
+    }
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    t1.checks.push(slow);
+    let run = p.seed(vec![
+        t1,
+        task("T2", &["b.txt"], &[]),
+        task("T3", &["c.txt"], &[]),
+    ]);
+    (p, run)
+}
+
+fn checkpoint_statuses(p: &Proj, run: i64, check: &str) -> Vec<CheckStatus> {
+    let store = nox_runtime::Store::open_readonly(p.dir.join(".nox/nox.db")).unwrap();
+    store
+        .events_since(run, 0, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::CheckFinished {
+                check_id,
+                phase: CheckPhase::Checkpoint,
+                status,
+                ..
+            } if check_id == check => Some(status),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Spec 8.8 step 3: a checkpoint that is red is rerun once before anything is blamed; a check that
+/// passes the second time is `flaky` and the checkpoint is green.
+#[test]
+fn a_timeout_at_the_checkpoint_is_rerun_and_does_not_reset() {
+    let (p, run) = slow_once_project("ckpt-timeout", "");
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert!(
+        of_type(&lines, "integration_reset").is_empty(),
+        "{lines:#?}"
+    );
+    assert!(!of_type(&lines, "checkpoint_passed").is_empty());
+    assert!(p.tasks().values().all(|(s, _, _)| s == "done"));
+    let statuses = checkpoint_statuses(&p, run, "T1-slow-once");
+    assert_eq!(statuses[..2], [CheckStatus::Timeout, CheckStatus::Flaky]);
+}
+
+/// Every bisect probe is rerun like the checkpoint is. T3 breaks T1's check. Bisect first probes the
+/// commit after T2's merge, a tree T1's check has never run on, and the check times out there the
+/// first time. Taken as "bad", bisect would blame T2 instead of T3.
+#[test]
+fn a_timeout_in_a_bisect_probe_is_rerun_before_it_blames_anyone() {
+    let p = project("bisect-timeout", &[]);
+    p.config_with(3, "checkpoint_every_merges = 3", ALLOW_SH);
+    p.script(json!({
+        "T1": [writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(400, &[("b.txt", "b\n")])],
+        "T3": [writes(900, &[("c.txt", "BROKEN\n")]), writes(50, &[("c.txt", "OK\n")])],
+    }));
+    let mut reads_c = sh_check(
+        "T1-reads-c",
+        "case \"$PWD\" in *_bisect-2*) test -f ../../../seen || { touch ../../../seen; exec sleep 20; } ;; esac; \
+         if grep -q BROKEN c.txt 2>/dev/null; then echo 'c.txt is BROKEN'; exit 1; fi",
+    );
+    if let Check::Command { timeout_s, .. } = &mut reads_c {
+        *timeout_s = 3;
+    }
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    t1.checks.push(reads_c);
+    let run = p.seed(vec![
+        t1,
+        task("T2", &["b.txt"], &[]),
+        task("T3", &["c.txt"], &[]),
+    ]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let resets = of_type(&lines, "integration_reset");
+    assert_eq!(resets.len(), 1, "{lines:#?}");
+    assert_eq!(resets[0]["culprit"], "T3");
+    assert!(p.tasks().values().all(|(s, _, _)| s == "done"));
+    assert_eq!(p.show(run, "c.txt").as_deref(), Some("OK\n"));
+}
+
+/// `verification.flaky_rerun = 0` turns every rerun off, the checkpoint's included: the timeout is a
+/// verdict, bisect probes T1's merge (where the check passes) and blames T2.
+#[test]
+fn flaky_rerun_zero_turns_the_checkpoint_rerun_off() {
+    let (p, _run) = slow_once_project("ckpt-no-rerun", "flaky_rerun = 0\n");
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let resets = of_type(&lines, "integration_reset");
+    assert_eq!(resets.len(), 1, "{lines:#?}");
+    assert_eq!(resets[0]["culprit"], "T2");
+}
+
+/// Spec 8.8: if the red checks already fail at the last green checkpoint, no merge is to blame. T1's
+/// check passes for its first two runs (its merge, the first checkpoint) and fails ever after,
+/// whatever the commit: the world changed, not the code. The run stops for a human instead of
+/// resetting and requeueing tasks that did nothing wrong.
+#[test]
+fn red_checks_that_already_fail_at_the_last_green_checkpoint_need_a_human() {
+    let p = project("ckpt-drift", &[]);
+    p.config_with(1, "checkpoint_every_merges = 2", ALLOW_SH);
+    p.script(json!({
+        "T1": [writes(50, &[("a.txt", "a\n")])],
+        "T2": [writes(50, &[("b.txt", "b\n")])],
+        "T3": [writes(50, &[("c.txt", "c\n")])],
+        "T4": [writes(50, &[("d.txt", "d\n")])],
+    }));
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    t1.checks.push(sh_check(
+        "T1-drifts",
+        "n=$(cat ../../../n 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ../../../n; test $n -le 2",
+    ));
+    let run = p.seed(vec![
+        t1,
+        task("T2", &["b.txt"], &[]),
+        task("T3", &["c.txt"], &[]),
+        task("T4", &["d.txt"], &[]),
+    ]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 4, "{lines:#?}");
+    let failed = of_type(&lines, "checkpoint_failed");
+    assert!(
+        failed[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("bisect inconclusive"),
+        "{failed:#?}"
+    );
+    assert!(
+        of_type(&lines, "integration_reset").is_empty(),
+        "{lines:#?}"
+    );
+    assert!(p.tasks().values().all(|(s, _, _)| s == "done"));
+    let store = nox_runtime::Store::open_readonly(p.dir.join(".nox/nox.db")).unwrap();
+    let blamed: Vec<_> = store
+        .events_since(run, 0, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::BisectResult {
+                culprit_task_id, ..
+            } => Some(culprit_task_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blamed, [None], "bisect named nobody");
+    assert!(p.leftover_worktrees().iter().all(|w| w == "_integration"));
 }

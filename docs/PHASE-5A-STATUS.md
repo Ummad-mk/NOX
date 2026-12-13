@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-13:** **5a.1–5a.7** are merged into `main` (PR #5 for 5a.6, PR #27 for 5a.7). **5a.8** is half built: the check cache and `shared_env` are done, impacted checks wait for Phase 5. **5a.9–5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.8** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8). **5a.9** is built and in review. **5a.10–5a.13** are not started.
 
 ---
 
@@ -37,10 +37,10 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 
 ### 5a.9 Checkpoint / bisect robustness (S10)
 
-- Flaky checkpoint: one rerun of failed checks → treat as pass if green
-- Bisect double-run when `flaky_rerun > 0` and disagreement
-- Inconclusive bisect → `needs_human`, pause, report evidence
-- Tests: flaky does not reset; inconclusive exit 4; S10 with `max_parallel_agents = 1`
+- **Done:** a red checkpoint reruns what did not pass once (timeouts and spawn errors included, which `nox-verify` does not rerun); a pass on the rerun is `flaky` and the checkpoint is green. `flaky_rerun = 0` turns it off
+- **Done:** every bisect probe uses the same rerun
+- **Done:** bisect runs over the commits `0..=n` including the last green checkpoint; red already there → `BisectResult{None}`, pause, exit 4 (`needs_human`), nothing reset
+- **Done:** tests: timeout at the checkpoint does not reset; timeout in a probe does not mislead bisect; `flaky_rerun = 0`; inconclusive exit 4; S10 with `max_parallel_agents = 1`
 
 ### 5a.10 Cross-agent consistency (8.10)
 
@@ -85,7 +85,7 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 | 5a.6 Cloud capacity + P11 | Done (merged, PR #5) |
 | 5a.7 OOM / P7 / P8 | Done (merged, PR #27) |
 | 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
-| 5a.9 Checkpoint / bisect / S10 | Remaining |
+| 5a.9 Checkpoint / bisect / S10 | Done (built, in review) |
 | 5a.10 In-flight / O3 / frozen | Remaining |
 | 5a.11 Ladder R3–R6 / S3 | Remaining |
 | 5a.12 Efficiency / bench | Remaining |
