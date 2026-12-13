@@ -713,12 +713,14 @@ impl Engine<'_> {
 
     /// Checks a checkpoint at the current head runs, each with the merge index that owns it.
     fn checkpoint_checks(&self, final_: bool) -> Vec<(Check, Option<usize>)> {
+        // owner of a check: how many merges since the last green checkpoint come before it (0 = a
+        // task merged before that checkpoint); see `checkpoint.rs`
         let idx = |task: &str| {
             self.state
                 .merged
                 .iter()
                 .position(|m| m.task_id == task)
-                .unwrap_or(0)
+                .map_or(0, |p| p + 1)
         };
         let done = |t: &str| {
             self.state
