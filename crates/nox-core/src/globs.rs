@@ -81,6 +81,14 @@ fn norm(p: &str) -> String {
     p
 }
 
+/// Spec 8.2 rule 5: two overlapping patterns share only a frozen stub. A stub is a plain path, so
+/// when either pattern is one, whatever the two overlap on is that file or nothing.
+pub fn overlap_is_frozen(a: &str, b: &str, frozen: &[String]) -> bool {
+    [a, b]
+        .into_iter()
+        .any(|p| frozen.iter().any(|f| norm(f) == norm(p)))
+}
+
 fn has_wildcard(p: &str) -> bool {
     p.contains('*') || p.contains('?')
 }

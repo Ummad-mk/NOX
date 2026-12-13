@@ -90,6 +90,8 @@ pub struct CheckEnv {
     pub shared_env: std::collections::BTreeMap<String, String>,
     /// where passed checks are remembered for this run; `None` turns the cache off
     pub cache_dir: Option<PathBuf>,
+    /// judges `signature` checks against the design's contracts; `None` skips them
+    pub sig: Option<Arc<dyn nox_verify::SigCheck>>,
     pub sem: Arc<Semaphore>,
     pub artifacts_dir: PathBuf,
     /// a check set starts only with this much free RAM (polled every second)
@@ -162,6 +164,7 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
                 run_all_checks: env.run_all_checks,
                 shared_env: &env.shared_env,
                 cache: cache.as_ref().map(|c| c as &dyn nox_verify::PassCache),
+                sig: env.sig.as_deref(),
             },
         )
     };

@@ -3,3 +3,11 @@ name = "nox-index"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+nox-protocol = { version = "0.1.0", path = "../nox-protocol" }
+tree-sitter = "0.27.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-typescript = "0.23.2"

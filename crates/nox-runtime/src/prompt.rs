@@ -1,10 +1,16 @@
 //! Task prompt handed to the coding agent: the card rendered as Markdown, optionally preceded by a
 //! subagent charter. The agent works inside its own worktree and may only write `files_write`.
 
+use nox_core::inflight::Interface;
 use nox_protocol::{Check, TaskCard};
 use std::fmt::Write;
 
-pub fn render_task_prompt(card: &TaskCard, charter: Option<&str>, context: Option<&str>) -> String {
+pub fn render_task_prompt(
+    card: &TaskCard,
+    charter: Option<&str>,
+    context: Option<&str>,
+    in_flight: &[Interface],
+) -> String {
     let mut s = String::new();
     if let Some(c) = charter {
         let _ = writeln!(s, "{}\n\n---\n", c.trim());
@@ -27,6 +33,21 @@ pub fn render_task_prompt(card: &TaskCard, charter: Option<&str>, context: Optio
         let _ = writeln!(s, "## Files to read first\n");
         for f in &card.files_read {
             let _ = writeln!(s, "- `{f}`");
+        }
+        s.push('\n');
+    }
+    if !in_flight.is_empty() {
+        let _ = writeln!(
+            s,
+            "## Being rewritten by other tasks right now\n\n\
+             Do not read or rely on the current body of these files. The design fixes their \
+             interfaces; use only these signatures:\n"
+        );
+        for i in in_flight {
+            let _ = writeln!(s, "- `{}`", i.file);
+            for sig in &i.signatures {
+                let _ = writeln!(s, "  - `{sig}`");
+            }
         }
         s.push('\n');
     }

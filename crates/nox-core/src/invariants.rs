@@ -81,7 +81,7 @@ pub fn check(initial: &State, events: &[Event]) -> Vec<Violation> {
         );
         if let (true, Some(t)) = (joins_active, s.tasks.get(&task)) {
             for u in s.tasks.values().filter(|u| u.id != task && u.is_active()) {
-                if conflicts(t, u, s.config.read_write_overlap_serialize)
+                if conflicts(t, u, &s.config)
                     && reported.insert((
                         t.id.clone().min(u.id.clone()),
                         t.id.clone().max(u.id.clone()),

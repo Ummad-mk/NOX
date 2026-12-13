@@ -338,9 +338,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                     s.tasks
                         .values()
                         .find(|u| {
-                            u.id != id
-                                && u.is_active()
-                                && schedule::conflicts(t, u, s.config.read_write_overlap_serialize)
+                            u.id != id && u.is_active() && schedule::conflicts(t, u, &s.config)
                         })
                         .map(|u| u.id.clone())
                 });

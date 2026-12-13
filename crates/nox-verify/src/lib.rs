@@ -1,4 +1,4 @@
-//! nox-verify: check runner (command + file_exists; signature->skipped Phase4; O3 Phase5), tier order, fail-fast, flaky, allowlist, cwd jail.
+//! nox-verify: check runner (command + file_exists + O3 signature through a `SigCheck`; no `SigCheck` -> skipped), tier order, fail-fast, flaky, allowlist, cwd jail.
 //! NOX not the model decides pass/fail. §2.3.3 + §2.12. nox-verify can't use nox-exec::proc (§1.6 same-rank); own minimal spawn.
 //! (Full 1MiB caps + tree-kill live in nox-exec::proc; wiring nox-verify->nox-exec is §1.6-forbidden; runtime composes both.)
 
@@ -23,6 +23,13 @@ pub trait PassCache {
     fn record(&self, check: &Check);
 }
 
+/// Judges `signature` checks (spec 2.3.3, O3): the design's contracts live outside this crate, so
+/// the caller supplies the check. Without one a signature check is `skipped`, never `pass`.
+pub trait SigCheck: Send + Sync {
+    /// status and one-line output for `contract` as found in `worktree`
+    fn check(&self, contract: &str, worktree: &Path) -> (CheckStatus, String);
+}
+
 pub struct VerifyCfg<'a> {
     pub worktree: &'a Path,
     pub allowed_programs: &'a [String],
@@ -32,11 +39,12 @@ pub struct VerifyCfg<'a> {
     /// set for every command check (e.g. `CARGO_TARGET_DIR`); a check's own `env` wins
     pub shared_env: &'a BTreeMap<String, String>,
     pub cache: Option<&'a dyn PassCache>,
+    pub sig: Option<&'a dyn SigCheck>,
     // `verification.network_for_checks` etc handled by nox-exec sandbox; recorded.
 }
 
 /// Run checks sorted by tier ascending (O1 first); stop first fail/error/timeout unless run_all_checks.
-/// `signature` -> `skipped` (Phase 4; O3 in Phase 5). `file_exists`. `command` allowlist + cwd jail + argv-no-shell + timeout.
+/// `signature` -> `cfg.sig`, else `skipped`. `file_exists`. `command` allowlist + cwd jail + argv-no-shell + timeout.
 pub fn run_checks(checks: &[Check], cfg: &VerifyCfg) -> Vec<CheckOutcome> {
     let mut ordered: Vec<&Check> = checks.iter().collect();
     ordered.sort_by_key(|c| c.tier());
@@ -93,12 +101,21 @@ fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
                 output: String::new(),
             }
         }
-        Check::Signature { .. } => CheckOutcome {
-            check_id: id,
-            status: CheckStatus::Skipped,
-            duration_ms: 0,
-            output: "O3 signature skipped (Phase 4; Phase 5)".into(),
-        },
+        Check::Signature { contract, .. } => {
+            let (status, output) = match cfg.sig {
+                Some(s) => s.check(contract, cfg.worktree),
+                None => (
+                    CheckStatus::Skipped,
+                    "O3 signature skipped (no checker)".into(),
+                ),
+            };
+            CheckOutcome {
+                check_id: id,
+                status,
+                duration_ms: 0,
+                output,
+            }
+        }
         Check::Command {
             argv,
             cwd,

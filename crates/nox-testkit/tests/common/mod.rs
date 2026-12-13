@@ -116,6 +116,29 @@ impl Proj {
         nox_runtime::testing::seed_run_with(&self.dir, "scenario", &plan, &acceptance).unwrap()
     }
 
+    /// [`Proj::seed`] with the design's contracts and the paths of its stubs.
+    pub fn seed_designed(
+        &self,
+        tasks: Vec<TaskCard>,
+        contracts: &[Contract],
+        stubs: &[&str],
+    ) -> i64 {
+        let ids = tasks.iter().map(|t| t.id.clone()).collect();
+        let plan = Plan {
+            plan_version: 1,
+            design_version: 1,
+            tasks,
+            groups: vec![TaskGroup {
+                id: "G1".into(),
+                name: "all".into(),
+                task_ids: ids,
+                integration_checks: vec![],
+            }],
+        };
+        nox_runtime::testing::seed_run_designed(&self.dir, "scenario", &plan, &[], contracts, stubs)
+            .unwrap()
+    }
+
     pub fn seed(&self, tasks: Vec<TaskCard>) -> i64 {
         let ids = tasks.iter().map(|t| t.id.clone()).collect();
         let plan = Plan {

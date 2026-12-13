@@ -9,6 +9,7 @@ pub mod exec;
 pub mod merge;
 pub mod planning;
 pub mod prompt;
+pub mod sigcheck;
 pub mod subagents;
 #[doc(hidden)]
 pub mod testing;
