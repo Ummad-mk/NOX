@@ -49,6 +49,9 @@ pub struct LadderConfig {
     pub has_stronger_model: bool,
     pub max_model_rank: u32,
     pub current_model_rank: u32,
+    /// the runtime cannot split a task (R4) / replan the run (R6) yet: those rungs are skipped
+    pub no_split: bool,
+    pub no_replan: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,8 +280,10 @@ fn skip_inapplicable(r: Rung, s: &TaskLadderState, cfg: &LadderConfig) -> Rung {
     if r == Rung::R2 && s.level >= 5 {
         r = advance(r);
     }
-    // R4 when at max split depth -> skip
-    if r == Rung::R4 && s.split_depth >= cfg.max_split_depth.max(s.max_split_depth) {
+    // R4 when at max split depth, or when the runtime cannot split -> skip
+    if r == Rung::R4
+        && (cfg.no_split || s.split_depth >= cfg.max_split_depth.max(s.max_split_depth))
+    {
         r = advance(r);
     }
     // R5 when no stronger model -> skip
@@ -288,8 +293,10 @@ fn skip_inapplicable(r: Rung, s: &TaskLadderState, cfg: &LadderConfig) -> Rung {
     {
         r = advance(r);
     }
-    // R6 when max replans -> skip
-    if r == Rung::R6 && s.replans_used >= cfg.max_replans_per_run.max(s.max_replans_per_run) {
+    // R6 when max replans, or when the runtime cannot replan -> skip
+    if r == Rung::R6
+        && (cfg.no_replan || s.replans_used >= cfg.max_replans_per_run.max(s.max_replans_per_run))
+    {
         r = advance(r);
     }
     r
@@ -309,17 +316,48 @@ pub fn progression() -> [Rung; 6] {
     [Rung::R1, Rung::R2, Rung::R3, Rung::R4, Rung::R5, Rung::R6]
 }
 
-/// Rungs the 4a runtime can act on. R3 (wide context), R4 (split), R5 (stronger model) and
-/// R6 (replan) need the index, router and planner loop of later phases, so they are skipped.
-pub const AVAILABLE: [Rung; 4] = [Rung::R0, Rung::R1, Rung::R2, Rung::R7];
+/// The stronger endpoint R5 would move `t` to: the lowest rank above the task's current one among
+/// the endpoints that accept its kind (ties by id). Static: a circuit that is open right now only
+/// delays the grant, the scheduler already waits or reroutes for that.
+pub fn stronger_endpoint<'a>(
+    t: &crate::state::TaskState,
+    cfg: &'a crate::state::CoreConfig,
+) -> Option<(&'a str, &'a crate::state::EndpointCfg)> {
+    let kind = kind_name(t.kind);
+    let current = current_rank(t, cfg);
+    cfg.endpoints
+        .iter()
+        .filter(|(_, e)| e.rank > current && (e.kinds.is_empty() || e.kinds.contains(&kind)))
+        .min_by(|(ia, a), (ib, b)| (a.rank, ia).cmp(&(b.rank, ib)))
+        .map(|(id, e)| (id.as_str(), e))
+}
+
+/// Rank the task is at: its backend's, or the floor an earlier escalation set, whichever is higher.
+fn current_rank(t: &crate::state::TaskState, cfg: &crate::state::CoreConfig) -> u32 {
+    t.model_id
+        .as_ref()
+        .and_then(|m| cfg.endpoints.get(m))
+        .map_or(0, |e| e.rank)
+        .max(t.min_rank)
+}
+
+fn kind_name(k: nox_protocol::TaskKind) -> String {
+    serde_json::to_value(k)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
 
 /// One ladder step for a classified failure of `t` (state *before* the failure is applied).
 /// `None` for failures that never count (INFRA, ENV, FLAKY): the reducer handles those.
+///
+/// The step's `change` is what the reducer applies and the runtime reads: `set_level` (R2, R5),
+/// `edit_format` (R0), `context: "wide"` (R3), `model` + `min_rank` (R5).
 pub fn for_task(
     t: &crate::state::TaskState,
     class: FailureClass,
     signature: &str,
-    max_attempts_per_task: u32,
+    cfg: &crate::state::CoreConfig,
 ) -> Option<(u8, u8, serde_json::Value)> {
     if matches!(
         class,
@@ -328,22 +366,40 @@ pub fn for_task(
         return None;
     }
     let n = |c: &str| t.class_counts.get(c).copied().unwrap_or(0);
+    let stronger = stronger_endpoint(t, cfg);
+    let kind = kind_name(t.kind);
+    let current_rank = current_rank(t, cfg);
+    let max_attempts = cfg.max_attempts_per_task.max(1);
     let state = TaskLadderState {
         rung: t.rung,
         level: t.level,
         attempts_counted: t.attempts_counted,
-        max_attempts_per_task,
+        max_attempts_per_task: max_attempts,
         signature_history: t.signature_history.clone(),
         r0_used: n("EDIT_APPLY_FAILED") > 0,
         integration_failures: n("INTEGRATION_FAILURE"),
         boundary_violations: n("BOUNDARY_VIOLATION"),
         timeout_used_r1: n("TIMEOUT") > 0,
         oom_used_r1: n("OOM") > 0,
+        current_model_rank: current_rank,
+        max_model_rank: cfg
+            .endpoints
+            .values()
+            .filter(|e| e.kinds.is_empty() || e.kinds.contains(&kind))
+            .map(|e| e.rank)
+            .max()
+            .unwrap_or(0),
         edit_format: nox_protocol::EditFormat::WholeFile,
         ..Default::default()
     };
-    let cfg = LadderConfig {
-        max_attempts_per_task,
+    let lcfg = LadderConfig {
+        max_attempts_per_task: max_attempts,
+        max_split_depth: cfg.max_split_depth,
+        max_replans_per_run: cfg.max_replans_per_run,
+        has_stronger_model: stronger.is_some(),
+        // R4 and R6 need the planner round trip, which the runtime does not have yet
+        no_split: true,
+        no_replan: true,
         ..Default::default()
     };
     let card = TaskCard {
@@ -369,25 +425,31 @@ pub fn for_task(
         subagent: None,
         skills: vec![],
     };
-    let d = next(&state, class, signature, &card, &cfg);
-    let wanted = d.rung;
-    let rung = if AVAILABLE.contains(&wanted) {
-        wanted
-    } else {
+    let d = next(&state, class, signature, &card, &lcfg);
+    // `next` skips R5 when nothing is stronger; if that ever disagrees, stop for a human
+    let rung = if d.rung == Rung::R5 && stronger.is_none() {
         Rung::R7
+    } else {
+        d.rung
     };
     let mut change = serde_json::json!({
         "rung": format!("{rung:?}"),
         "add_previous_failure": rung != Rung::R7,
     });
-    if rung == Rung::R2 {
-        change["set_level"] = (d.change.set_level.unwrap_or(t.level + 1).min(5)).into();
-    }
-    if rung == Rung::R0 {
-        change["edit_format"] = "whole_file".into();
-    }
-    if wanted != rung {
-        change["note"] = format!("{wanted:?} is not available yet; needs a human").into();
+    match (rung, stronger) {
+        (Rung::R0, _) => change["edit_format"] = "whole_file".into(),
+        (Rung::R2, _) => {
+            change["set_level"] = (d.change.set_level.unwrap_or(t.level + 1).min(5)).into()
+        }
+        (Rung::R3, _) => change["context"] = "wide".into(),
+        (Rung::R5, Some((id, e))) => {
+            change["model"] = id.into();
+            change["min_rank"] = e.rank.into();
+            if e.default_level > 0 {
+                change["set_level"] = e.default_level.min(5).into();
+            }
+        }
+        _ => {}
     }
     Some((t.rung, rung as u8, change))
 }

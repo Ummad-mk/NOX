@@ -28,6 +28,25 @@ kinds = ["docs", "config"]
 A ready task goes to the backend that accepts its kind and has the most free slots. Mixing
 several CLIs in one run therefore needs nothing more than several entries.
 
+### Escalation: `rank` and `default_level`
+
+When a task keeps failing, ladder rung R5 moves it to a stronger backend:
+
+```toml
+[[agents.backends]]
+id = "small"
+rank = 1               # higher = stronger; default 0
+
+[[agents.backends]]
+id = "big"
+rank = 2
+default_level = 5      # level (1..=5) the task restarts at there; 0 → keep its level
+```
+
+R5 picks the lowest rank above the task's current one among the backends that accept its kind
+(ties: by id). From then on the task may only run on that rank or higher. With no stronger
+backend the rung is skipped.
+
 ### Resources: slots, local models and RAM
 
 A backend never runs more than `slots` attempts at once, and the whole run never more than

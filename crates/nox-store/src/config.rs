@@ -101,6 +101,12 @@ pub struct Backend {
     /// attempts started per UTC date (0 = unlimited)
     #[serde(default)]
     pub daily_request_cap: u64,
+    /// escalation order: ladder rung R5 moves a task to the next higher rank (higher = stronger)
+    #[serde(default)]
+    pub rank: u32,
+    /// level (1..=5) a task restarts at after escalating to this backend; 0 → keep its level
+    #[serde(default)]
+    pub default_level: u8,
 }
 fn d_cloud() -> String {
     "cloud".into()
@@ -1012,6 +1018,12 @@ impl Config {
                 "<config>",
                 b.profile != "custom" || !b.command.is_empty(),
                 "profile `custom` needs a command",
+            )?;
+            r(
+                "agents.backends.default_level",
+                "<config>",
+                b.default_level <= 5,
+                "must be 0 (keep the task's level) or 1..=5",
             )?;
         }
         r(
