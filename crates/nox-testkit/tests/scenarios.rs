@@ -247,10 +247,11 @@ fn shared_env_is_set_for_checks_and_expands_root() {
     );
     p.script(json!({"T1": [writes(50, &[("a.txt", "a\n")])]}));
     let mut t1 = task("T1", &["a.txt"], &[]);
-    // the path the check sees must be absolute and end in the project's cache dir
+    // `{root}` must be the project root: `nox.toml` sits there and nowhere else. (`NOX_ROOT/cache`
+    // itself does not exist, and `..` through a missing directory only fails on Linux.)
     t1.checks.push(sh_check(
         "T1-env",
-        "test \"$NOX_FLAG\" = on && case \"$NOX_ROOT\" in *cache) test -d \"$NOX_ROOT/..\" ;; *) exit 1 ;; esac",
+        "test \"$NOX_FLAG\" = on && case \"$NOX_ROOT\" in */cache) test -f \"${NOX_ROOT%/cache}/nox.toml\" ;; *) exit 1 ;; esac",
     ));
     p.seed(vec![t1]);
     let (code, lines) = p.run(None);
