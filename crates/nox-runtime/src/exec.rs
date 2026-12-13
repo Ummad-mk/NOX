@@ -48,6 +48,18 @@ pub fn install_interrupt_handler() {
 /// How long NOX waits for RAM (idle run, or a check set) before giving up.
 const RAM_WAIT_S: u64 = 60;
 
+/// `[verification] shared_env` with `{root}` replaced by the project root: worktrees live in
+/// different directories, so a shared cache path has to be absolute.
+fn expand_root(
+    env: &std::collections::BTreeMap<String, String>,
+    root: &Path,
+) -> std::collections::BTreeMap<String, String> {
+    let root = nox_protocol::spawn::plain_path(root).display().to_string();
+    env.iter()
+        .map(|(k, v)| (k.clone(), v.replace("{root}", &root)))
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RunOpts {
     /// overrides `parallel.max_parallel_agents` for this invocation
@@ -2035,6 +2047,8 @@ fn start(
         default_check_timeout_s: cfg.verification.default_check_timeout_s,
         flaky_rerun: cfg.verification.flaky_rerun,
         run_all_checks: cfg.verification.run_all_checks,
+        shared_env: expand_root(&cfg.verification.shared_env, root),
+        cache_dir: Some(root.join(".nox/cache/checks").join(format!("R{run_id}"))),
         sem: Arc::new(Semaphore::new(cfg.parallel.max_parallel_checks as usize)),
         artifacts_dir: root.join(".nox/artifacts"),
         min_free_ram_mb: cfg.parallel.min_free_ram_mb,

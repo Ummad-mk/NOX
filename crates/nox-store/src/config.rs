@@ -485,6 +485,10 @@ pub struct Verification {
     pub default_check_timeout_s: u64,
     #[serde(default = "d_true")]
     pub red_validation: bool, // Phase 7
+    /// set for every command check, e.g. `CARGO_TARGET_DIR = "{root}/.nox/cache/cargo-target"`
+    /// (`{root}` is the project root); a check's own `env` wins
+    #[serde(default)]
+    pub shared_env: std::collections::BTreeMap<String, String>,
 }
 impl Default for Verification {
     fn default() -> Self {
@@ -494,6 +498,7 @@ impl Default for Verification {
             allowed_programs: d_allowed_programs(),
             default_check_timeout_s: 300,
             red_validation: true,
+            shared_env: Default::default(),
         }
     }
 }
@@ -674,6 +679,10 @@ fn d_allowed_programs() -> Vec<String> {
 
 // nox-protocol has EditFormat; reuse to avoid duplicating (no-lock-in).
 
+/// Tables whose keys the user chooses (here: environment variable names), so they are not checked
+/// against the defaults.
+const FREE_FORM: &[&str] = &["verification.shared_env"];
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("unknown key `{key}` in {file}")]
@@ -730,6 +739,7 @@ impl Config {
                             file: file.to_string(),
                         })
                     }
+                    Some(_) if FREE_FORM.contains(&key.as_str()) => {}
                     Some(kv) => Self::check_unknown(v, kv, &key, file)?,
                 }
             }

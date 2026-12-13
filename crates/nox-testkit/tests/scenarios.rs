@@ -193,6 +193,71 @@ fn s12_flaky_check() {
     assert!(flaky, "flaky status recorded");
 }
 
+/// 5a.8: a command check that passed on a tree is not run again on the same tree. The final
+/// checkpoint sees exactly the tree T1 was verified on, so it takes T1's check from the cache, and
+/// the hit is still reported as a passing `CheckFinished` (I1).
+#[test]
+fn a_check_that_passed_is_not_rerun_on_the_same_tree() {
+    let p = project("check-cache", &[]);
+    p.config_with(1, "", ALLOW_SH);
+    p.script(json!({"T1": [writes(50, &[("a.txt", "a\n")])]}));
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    // worktrees sit three levels below the project root
+    t1.checks
+        .push(sh_check("T1-count", "echo run >> ../../../count.txt"));
+    let run = p.seed(vec![t1]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    let runs = std::fs::read_to_string(p.dir.join("count.txt"))
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(
+        runs, 1,
+        "pre-merge ran the command, the checkpoint reused it"
+    );
+    let phases: Vec<CheckPhase> = events(&p, run)
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::CheckFinished {
+                check_id,
+                phase,
+                status: CheckStatus::Pass,
+                ..
+            } if check_id == "T1-count" => Some(phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        phases,
+        vec![CheckPhase::PreMerge, CheckPhase::Checkpoint],
+        "the cache hit is still a pass event"
+    );
+    p.assert_invariants();
+}
+
+/// 5a.8: `[verification] shared_env` reaches every check, with `{root}` replaced by the project root.
+#[test]
+fn shared_env_is_set_for_checks_and_expands_root() {
+    let p = project("shared-env", &[]);
+    p.config_with(
+        1,
+        "",
+        &format!("{ALLOW_SH}shared_env = {{ NOX_ROOT = \"{{root}}/cache\", NOX_FLAG = \"on\" }}\n"),
+    );
+    p.script(json!({"T1": [writes(50, &[("a.txt", "a\n")])]}));
+    let mut t1 = task("T1", &["a.txt"], &[]);
+    // the path the check sees must be absolute and end in the project's cache dir
+    t1.checks.push(sh_check(
+        "T1-env",
+        "test \"$NOX_FLAG\" = on && case \"$NOX_ROOT\" in *cache) test -d \"$NOX_ROOT/..\" ;; *) exit 1 ;; esac",
+    ));
+    p.seed(vec![t1]);
+    let (code, lines) = p.run(None);
+    assert_eq!(code, 0, "{lines:#?}");
+    assert_eq!(p.tasks()["T1"].0, "done");
+}
+
 /// S13: a check whose program does not exist → `error` → ENV → needs_human with the message.
 #[test]
 fn s13_missing_program_in_a_check() {

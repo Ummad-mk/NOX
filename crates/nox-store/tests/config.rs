@@ -37,6 +37,27 @@ fn unknown_key_is_error_naming_key_and_file() {
 }
 
 #[test]
+fn shared_env_takes_any_variable_name_but_nothing_else_is_loosened() {
+    let p = tmp(
+        "shared-env",
+        "[verification]\nshared_env = { CARGO_TARGET_DIR = \"{root}/t\", ANY_NAME = \"x\" }\n",
+    );
+    let c = Config::load(None, Some(&p), std::iter::empty::<(&str, &str)>()).unwrap();
+    assert_eq!(c.verification.shared_env["CARGO_TARGET_DIR"], "{root}/t");
+    assert_eq!(c.verification.shared_env["ANY_NAME"], "x");
+    let defaults = Config::load(None, None, std::iter::empty::<(&str, &str)>()).unwrap();
+    assert!(defaults.verification.shared_env.is_empty());
+    // a typo next to it is still caught
+    let p = tmp(
+        "shared-env-typo",
+        "[verification]\nshared_envv = { A = \"x\" }\n",
+    );
+    let err = Config::load(None, Some(&p), std::iter::empty::<(&str, &str)>()).unwrap_err();
+    assert!(err.to_string().contains("shared_envv"), "{err}");
+    std::fs::remove_dir_all(p.parent().unwrap()).ok();
+}
+
+#[test]
 fn bad_range_is_error() {
     let p = tmp("range", "[parallel]\nmax_parallel_agents = 0\n");
     let err = Config::load(None, Some(&p), std::iter::empty::<(&str, &str)>()).unwrap_err();

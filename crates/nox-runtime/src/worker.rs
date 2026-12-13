@@ -86,6 +86,10 @@ pub struct CheckEnv {
     pub default_check_timeout_s: u64,
     pub flaky_rerun: u32,
     pub run_all_checks: bool,
+    /// env for every command check, `{root}` already expanded (`[verification] shared_env`)
+    pub shared_env: std::collections::BTreeMap<String, String>,
+    /// where passed checks are remembered for this run; `None` turns the cache off
+    pub cache_dir: Option<PathBuf>,
     pub sem: Arc<Semaphore>,
     pub artifacts_dir: PathBuf,
     /// a check set starts only with this much free RAM (polled every second)
@@ -142,6 +146,12 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
     let outs = {
         let _permit = env.sem.acquire();
         wait_for_ram(env.min_free_ram_mb, env.ram_wait_max);
+        let has_command = checks.iter().any(|c| matches!(c, Check::Command { .. }));
+        let cache = env
+            .cache_dir
+            .as_deref()
+            .filter(|_| has_command)
+            .and_then(|d| crate::check_cache::TreeCache::open(d, wt));
         nox_verify::run_checks(
             checks,
             &nox_verify::VerifyCfg {
@@ -150,6 +160,8 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
                 default_check_timeout_s: env.default_check_timeout_s,
                 flaky_rerun: env.flaky_rerun,
                 run_all_checks: env.run_all_checks,
+                shared_env: &env.shared_env,
+                cache: cache.as_ref().map(|c| c as &dyn nox_verify::PassCache),
             },
         )
     };

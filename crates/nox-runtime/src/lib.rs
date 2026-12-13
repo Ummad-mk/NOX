@@ -3,6 +3,7 @@
 //! backends (`backends`).
 
 pub mod backends;
+pub mod check_cache;
 pub mod checkpoint;
 pub mod exec;
 pub mod merge;

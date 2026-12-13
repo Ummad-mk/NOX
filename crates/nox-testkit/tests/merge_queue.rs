@@ -24,6 +24,8 @@ fn ctx(p: &Proj, run: i64) -> MergeCtx {
             default_check_timeout_s: 10,
             flaky_rerun: 0,
             run_all_checks: false,
+            shared_env: Default::default(),
+            cache_dir: None,
             sem: Arc::new(Semaphore::new(1)),
             artifacts_dir: p.dir.join(".nox/artifacts"),
             min_free_ram_mb: 0,
