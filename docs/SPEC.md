@@ -708,6 +708,7 @@ run_all_checks = false
 flaky_rerun = 2
 allowed_programs = ["cargo","rustc","pytest","python","python3","pip","node","npm","npx","pnpm","yarn","tsc","eslint","go","mvn","gradle","javac","java","gcc","g++","clang","make","cmake","ruff","mypy","black","pylint","git"]
 default_check_timeout_s = 300
+# shared_env = { CARGO_TARGET_DIR = "{root}/.nox/cache/cargo-target" }   # env for every command check; a check's own env wins; {root} = project root
 
 [search]                         # best-of-N (Phase 7)
 candidates_default = 1

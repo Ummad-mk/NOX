@@ -3,6 +3,7 @@
 //! (Full 1MiB caps + tree-kill live in nox-exec::proc; wiring nox-verify->nox-exec is §1.6-forbidden; runtime composes both.)
 
 use nox_protocol::{Check, CheckStatus, OracleTier};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -14,12 +15,23 @@ pub struct CheckOutcome {
     pub output: String,
 }
 
+/// Remembers command checks that already passed on exactly this code (5a.8). A hit is reported as
+/// a pass without running the command; only a plain `pass` is ever recorded, never `flaky` or a
+/// failure.
+pub trait PassCache {
+    fn passed(&self, check: &Check) -> bool;
+    fn record(&self, check: &Check);
+}
+
 pub struct VerifyCfg<'a> {
     pub worktree: &'a Path,
     pub allowed_programs: &'a [String],
     pub default_check_timeout_s: u64,
     pub flaky_rerun: u32,
     pub run_all_checks: bool,
+    /// set for every command check (e.g. `CARGO_TARGET_DIR`); a check's own `env` wins
+    pub shared_env: &'a BTreeMap<String, String>,
+    pub cache: Option<&'a dyn PassCache>,
     // `verification.network_for_checks` etc handled by nox-exec sandbox; recorded.
 }
 
@@ -30,7 +42,7 @@ pub fn run_checks(checks: &[Check], cfg: &VerifyCfg) -> Vec<CheckOutcome> {
     ordered.sort_by_key(|c| c.tier());
     let mut out = Vec::new();
     for c in ordered {
-        let o = run_one(c, cfg);
+        let o = run_cached(c, cfg);
         let failed = matches!(
             o.status,
             CheckStatus::Fail | CheckStatus::Error | CheckStatus::Timeout
@@ -41,6 +53,27 @@ pub fn run_checks(checks: &[Check], cfg: &VerifyCfg) -> Vec<CheckOutcome> {
         } // fail-fast
     }
     out
+}
+
+/// `run_one`, except that a command check the cache has seen pass is not run again.
+fn run_cached(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
+    let cache = match (c, cfg.cache) {
+        (Check::Command { .. }, Some(cache)) => cache,
+        _ => return run_one(c, cfg),
+    };
+    if cache.passed(c) {
+        return CheckOutcome {
+            check_id: c.id().to_string(),
+            status: CheckStatus::Pass,
+            duration_ms: 0,
+            output: String::new(),
+        };
+    }
+    let o = run_one(c, cfg);
+    if o.status == CheckStatus::Pass {
+        cache.record(c);
+    }
+    o
 }
 
 fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
@@ -105,14 +138,16 @@ fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
                     .min(&cfg.default_check_timeout_s.max(1))
                     .max(&1),
             );
-            let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..]).current_dir(&cwd_path);
-            if let Some(envs) = env {
-                for (k, v) in envs {
-                    cmd.env(k, v);
+            let make_cmd = || {
+                let mut cmd = Command::new(&argv[0]);
+                cmd.args(&argv[1..]).current_dir(&cwd_path);
+                cmd.envs(cfg.shared_env);
+                if let Some(envs) = env {
+                    cmd.envs(envs);
                 }
-            }
-            let result = run_timeout(cmd, timeout);
+                cmd
+            };
+            let result = run_timeout(make_cmd(), timeout);
             let duration_ms = start.elapsed().as_millis() as u64;
             let (code, mut output, timed_out, spawn_failed) = result;
             if spawn_failed && output.trim().is_empty() {
@@ -134,14 +169,7 @@ fn run_one(c: &Check, cfg: &VerifyCfg) -> CheckOutcome {
             if base_status == CheckStatus::Fail && cfg.flaky_rerun > 0 {
                 // rerun up to flaky_rerun; if any pass -> flaky
                 for _ in 0..cfg.flaky_rerun {
-                    let mut cmd2 = Command::new(&argv[0]);
-                    cmd2.args(&argv[1..]).current_dir(&cwd_path);
-                    if let Some(envs) = env {
-                        for (k, v) in envs {
-                            cmd2.env(k, v);
-                        }
-                    }
-                    let (code2, output2, to2, sf2) = run_timeout(cmd2, timeout);
+                    let (code2, output2, to2, sf2) = run_timeout(make_cmd(), timeout);
                     if classify_cmd(
                         to2,
                         code2,

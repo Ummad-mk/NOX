@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-11:** **5a.1–5a.7** are merged into `main` (PR #5 for 5a.6, PR #27 for 5a.7). **5a.8–5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.7** are merged into `main` (PR #5 for 5a.6, PR #27 for 5a.7). **5a.8** is half built: the check cache and `shared_env` are done, impacted checks wait for Phase 5. **5a.9–5a.13** are not started.
 
 ---
 
@@ -30,10 +30,10 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 
 ### 5a.8 Merge throughput: impacted checks, check cache, shared caches
 
-- Impacted post-rebase checks from `git diff` + overlapping merged tasks; full suite only if `post_merge_checks = "full"`
-- Check-result cache `(tree hash, check id, argv hash)`; cache hits still emit `CheckFinished{pass}` for I1
-- Shared build caches via `[verification] shared_env` (e.g. `CARGO_TARGET_DIR`)
-- Tests: selection, cache hits, invariants
+- **Open:** impacted post-rebase checks from `git diff` + overlapping merged tasks; full suite only if `post_merge_checks = "full"`. Needs the Phase 5 import graph (`nox-index`, still a stub); see DECISIONS.md
+- **Done:** check-result cache `(tree hash, whole check)`; cache hits still emit `CheckFinished{pass}` for I1
+- **Done:** shared build caches via `[verification] shared_env` (e.g. `CARGO_TARGET_DIR`)
+- **Done:** tests for cache hits and misses, shared env and config. **Open:** selection tests (with the impacted part)
 
 ### 5a.9 Checkpoint / bisect robustness (S10)
 
@@ -84,7 +84,7 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 | 5a.5 Resource ledger + P6 | Done (pushed) |
 | 5a.6 Cloud capacity + P11 | Done (merged, PR #5) |
 | 5a.7 OOM / P7 / P8 | Done (merged, PR #27) |
-| 5a.8 Impacted checks / cache | Remaining |
+| 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
 | 5a.9 Checkpoint / bisect / S10 | Remaining |
 | 5a.10 In-flight / O3 / frozen | Remaining |
 | 5a.11 Ladder R3–R6 / S3 | Remaining |
