@@ -87,6 +87,12 @@ pub struct TaskState {
     pub level: u8,
     pub model_id: Option<String>,
     pub excluded_models: Vec<String>,
+    /// ladder R5: only endpoints of at least this rank may take the task (0 = any)
+    #[serde(default)]
+    pub min_rank: u32,
+    /// ladder R3: later attempts get the wide context
+    #[serde(default)]
+    pub wide_context: bool,
     pub signature_history: Vec<String>,
     pub group_id: String,
     pub seq: u64,
@@ -237,6 +243,15 @@ pub struct EndpointCfg {
     /// grants per UTC date (0 = unlimited)
     #[serde(default)]
     pub daily_request_cap: u64,
+    /// escalation order (ladder R5): higher = stronger
+    #[serde(default)]
+    pub rank: u32,
+    /// level a task restarts at after escalating here; 0 = keep its level
+    #[serde(default)]
+    pub default_level: u8,
+    /// task kinds this endpoint accepts (snake_case); empty = all
+    #[serde(default)]
+    pub kinds: Vec<String>,
 }
 
 fn d_infra_limit() -> u32 {
@@ -335,6 +350,8 @@ impl TaskState {
             level: 4,
             model_id: None,
             excluded_models: vec![],
+            min_rank: 0,
+            wide_context: false,
             signature_history: vec![],
             group_id: String::new(),
             seq: 0,

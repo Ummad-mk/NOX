@@ -5,6 +5,7 @@
 pub mod backends;
 pub mod check_cache;
 pub mod checkpoint;
+pub mod context;
 pub mod exec;
 pub mod merge;
 pub mod planning;

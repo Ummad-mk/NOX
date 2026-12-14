@@ -141,6 +141,9 @@ pub fn resolve(cfg: &Config) -> Vec<BackendSpec> {
                     rpm_limit: b.rpm_limit,
                     tpm_limit: b.tpm_limit,
                     daily_request_cap: b.daily_request_cap,
+                    rank: b.rank,
+                    default_level: b.default_level,
+                    kinds: b.kinds.clone(),
                 },
             }
         })
@@ -268,6 +271,7 @@ fn eligible<'a>(
         .iter()
         .filter(|b| !exclude.contains(&b.id))
         .filter(|b| b.kinds.is_empty() || b.kinds.contains(&kind))
+        .filter(|b| b.resources.rank >= task.min_rank)
         .collect()
 }
 

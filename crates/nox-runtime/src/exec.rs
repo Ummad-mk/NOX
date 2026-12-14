@@ -511,8 +511,8 @@ impl Engine<'_> {
             class, signature, ..
         } = &events[i]
         {
-            let max = self.state.config.max_attempts_per_task.max(1);
-            if let Some((from, to, change)) = nox_core::ladder::for_task(t, *class, signature, max)
+            if let Some((from, to, change)) =
+                nox_core::ladder::for_task(t, *class, signature, &self.state.config)
             {
                 events.insert(
                     i + 1,
@@ -960,7 +960,7 @@ impl Engine<'_> {
                 t,
                 FailureClass::IntegrationFailure,
                 &sig,
-                self.state.config.max_attempts_per_task.max(1),
+                &self.state.config,
             )
         });
         batch.push((Some(c.task_id.clone()), None, evidence));
@@ -1066,13 +1066,27 @@ impl Engine<'_> {
             .or(self.backends.first())
             .cloned()
             .expect("at least one backend");
-        let context = task.last_failure.as_ref().map(|(class, evidence)| {
+        let mut context = task.last_failure.as_ref().map(|(class, evidence)| {
             format!(
                 "## Previous attempt\n\nAttempt {} of this task failed ({class}). Fix the cause; do not repeat the same change.\n\n```\n{}\n```\n",
                 attempt.saturating_sub(1),
                 evidence.trim()
             )
         });
+        // ladder R3: after a failure that showed missing context, every later attempt gets more
+        if let (true, Some((_, evidence))) = (task.wide_context, task.last_failure.as_ref()) {
+            let wide = crate::context::wide(
+                &self.root,
+                base_commit,
+                task_id,
+                &self.state,
+                &self.contracts,
+                evidence,
+            );
+            if !wide.is_empty() {
+                context = Some(format!("{}\n{wide}\n", context.unwrap_or_default()));
+            }
+        }
         let inst = crate::subagents::install::plan(
             self.subagents.for_task(&card),
             &self.subagents.catalog,

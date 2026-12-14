@@ -526,10 +526,24 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
         EventPayload::LadderAdvanced {
             to_rung, change, ..
         } => {
+            // R5: the task moves to the stronger endpoint and may only go to its rank or above
+            if let (Some(id), Some(model)) = (
+                event.task_id.as_ref(),
+                change.get("model").and_then(|v| v.as_str()),
+            ) {
+                s.router_decisions.insert(id.clone(), model.to_string());
+            }
             if let Some(t) = task_mut(&mut s, event) {
                 t.rung = *to_rung;
                 if let Some(l) = change.get("set_level").and_then(|v| v.as_u64()) {
                     t.level = (l as u8).clamp(1, 5);
+                }
+                if let Some(model) = change.get("model").and_then(|v| v.as_str()) {
+                    t.model_id = Some(model.to_string());
+                    t.min_rank = change["min_rank"].as_u64().unwrap_or(0) as u32;
+                }
+                if change.get("context").and_then(|v| v.as_str()) == Some("wide") {
+                    t.wide_context = true;
                 }
                 if *to_rung >= 7 && !t.status.is_terminal() {
                     t.status = TaskStatus::NeedsHuman;

@@ -222,10 +222,13 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
         failed_check_ids: failed,
         skipped_check_ids: skipped,
     });
+    // project files let the classifier tell a module the agent could not see (CONTEXT_MISSING,
+    // ladder R3) from a library nobody allowed (IMPORT_MISSING)
     let classified = (!passed).then(|| {
         classify::classify(&ClassifyInput {
             phase: Some(phase),
             checks: results,
+            included_files: tracked_files(wt),
             output: tail(&output, EXCERPT_CAP),
             ..Default::default()
         })
@@ -236,6 +239,15 @@ pub fn verify(checks: &[Check], wt: &Path, phase: CheckPhase, env: &CheckEnv) ->
         classified,
         output: tail(&output, EXCERPT_CAP),
     }
+}
+
+/// Files git tracks in `wt`.
+fn tracked_files(wt: &Path) -> Vec<String> {
+    nox_exec::git::run(wt, &["ls-files"])
+        .ok()
+        .filter(|o| o.ok())
+        .map(|o| o.stdout.lines().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// `rel` stays inside the directory it is joined to: no root, drive, `..` or `.` parts.

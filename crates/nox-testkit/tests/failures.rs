@@ -100,11 +100,11 @@ fn repeated_failures_reach_r7_and_only_that_task_needs_a_human() {
         .iter()
         .map(|l| l["to"].as_u64().unwrap())
         .collect();
-    // R0 (edit format); the same signature twice escalates past R2 to R3, which 4a cannot
-    // act on yet → R7
-    assert_eq!(rungs, [0, 7]);
+    // R0 (edit format); the same signature twice escalates past R2 to R3 (wider context, acted on
+    // since 5a.11a); the third failure reaches the attempt cap → R7
+    assert_eq!(rungs, [0, 3, 7]);
     let t = p.tasks();
-    assert_eq!(t["T1"], ("needs_human".into(), 2, 2));
+    assert_eq!(t["T1"], ("needs_human".into(), 3, 3));
     assert_eq!(t["T2"].0, "done", "independent work is unaffected");
     assert_eq!(
         t["T3"].0, "blocked",

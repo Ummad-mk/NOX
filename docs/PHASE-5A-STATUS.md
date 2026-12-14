@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-13:** **5a.1–5a.9** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9). **5a.10** is built and in review. **5a.11–5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.10** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9, #34 for 5a.10). **5a.11a** (R3 + R5) is built and in review; **5a.11b**, **5a.11c**, **5a.12** and **5a.13** are not started.
 
 ---
 
@@ -53,8 +53,15 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 
 ### 5a.11 Ladder R3 / R4 / R5 / R6 (S3)
 
-- R3 wider context; R5 escalate by backend `rank`; R4 split / R6 replan via planner reply + contract approval
-- Tests: S3 raise detail; R5 stronger backend; canned R4/R6 reply
+Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c** R6.
+
+- **Done (5a.11a):** R5: backends have `rank` and `default_level`; a task that keeps failing moves to the next higher rank that accepts its kind, with that backend's level, and routing keeps it at that rank or above. No stronger backend: the rung is skipped
+- **Done (5a.11a):** R3: after a failure that showed missing context (`CONTEXT_MISSING`: the missing module is a project file) every later attempt gets a "Wider context" block: the files the failure names, the files its dependencies wrote, the interfaces it depends on and the ones its dependents rely on
+- **Done (5a.11a):** until R4 and R6 exist the ladder skips them, so TASK_TOO_LARGE and repeated identical failures go to R5, or to `needs_human` when nothing is stronger
+- **Done (5a.11a):** tests: three identical failures on the weak backend escalate to the strong one (R1, R2, R5); the same failures with one backend need a human; the routing floor; a missing module gets the wide context; the reducer and the pure ladder
+- **Open (5a.11b):** R4 split via a planner reply (`nox plan --reply`), parent `superseded`, children with ids `T7.1`, `T7.2`
+- **Open (5a.11c):** R6 replan with a failure report, completed tasks frozen, `max_replans_per_run`, contract changes only after approval
+- **Open (Phase 7):** lessons in the wide context
 
 ### 5a.12 Efficiency engine + bench
 
@@ -87,8 +94,8 @@ Latest pushed tip: `phase-5a.6: cloud capacity (token buckets, Retry-After, circ
 | 5a.7 OOM / P7 / P8 | Done (merged, PR #27) |
 | 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
 | 5a.9 Checkpoint / bisect / S10 | Done (merged, PR #33) |
-| 5a.10 In-flight / O3 / frozen | Done (built, in review) |
-| 5a.11 Ladder R3–R6 / S3 | Remaining |
+| 5a.10 In-flight / O3 / frozen | Done (merged, PR #34) |
+| 5a.11 Ladder R3–R6 / S3 | R3 + R5 done (built, in review); R4, R6 remaining |
 | 5a.12 Efficiency / bench | Remaining |
 | 5a.13 Example / nightly / live / docs | Remaining |
 

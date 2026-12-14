@@ -147,6 +147,7 @@ fn ladder_termination_property() {
             has_stronger_model: false,
             max_model_rank: 1,
             current_model_rank: 1,
+            ..Default::default()
         };
         let mut steps = 0;
         loop {
@@ -424,8 +425,13 @@ fn retry_gives_a_fresh_ladder_budget() {
     assert!(t.class_counts.is_empty());
     assert_eq!(t.conflict_requeues, 0);
     // a first TIMEOUT after the retry goes to R1, not straight to R7 (needs_human)
-    let (_, rung, _) =
-        nox_core::ladder::for_task(t, FailureClass::Timeout, "sig", 6).expect("counted");
+    let (_, rung, _) = nox_core::ladder::for_task(
+        t,
+        FailureClass::Timeout,
+        "sig",
+        &nox_core::state::CoreConfig::default(),
+    )
+    .expect("counted");
     assert_eq!(rung, 1);
 }
 
