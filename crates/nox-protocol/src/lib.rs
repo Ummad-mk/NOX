@@ -475,6 +475,13 @@ pub struct Plan {
     pub groups: Vec<TaskGroup>,
 }
 
+/// The planner's answer to a split request (ladder R4, NOX spec 2.11.3): the cards that replace the
+/// task. Ids are `<parent>.<n>`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SplitReply {
+    pub children: Vec<TaskCard>,
+}
+
 // ---------------------------------------------------------------- events
 
 /// Event envelope (NOX spec 2.6). `seq` assigned by the store.
@@ -1240,6 +1247,9 @@ pub fn plan_schema() -> serde_json::Value {
 }
 pub fn task_card_schema() -> serde_json::Value {
     schema_for::<TaskCard>()
+}
+pub fn split_schema() -> serde_json::Value {
+    schema_for::<SplitReply>()
 }
 pub fn check_schema() -> serde_json::Value {
     schema_for::<Check>()

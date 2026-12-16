@@ -368,6 +368,72 @@ impl Project {
         self.get_json(&hash)
     }
 
+    /// Every task card the log has created, by id (children of splits included).
+    fn task_cards(&self, run: &Run) -> std::collections::BTreeMap<String, TaskCard> {
+        let mut out = std::collections::BTreeMap::new();
+        for e in &run.events {
+            let EventPayload::TaskCreated {
+                card,
+                card_artifact,
+                ..
+            } = &e.payload
+            else {
+                continue;
+            };
+            let found = card
+                .as_deref()
+                .cloned()
+                .or_else(|| self.get_json::<TaskCard>(card_artifact.as_ref()?).ok());
+            if let (Some(id), Some(c)) = (&e.task_id, found) {
+                out.insert(id.clone(), c);
+            }
+        }
+        out
+    }
+
+    /// The plan as it stands: the accepted plan's header and groups, with the tasks the run has now
+    /// (superseded ones left out, children of splits in their parent's group).
+    fn current_plan(
+        &self,
+        run: &Run,
+        cards: &std::collections::BTreeMap<String, TaskCard>,
+    ) -> R<Plan> {
+        let hash = run
+            .plan_artifact()
+            .ok_or_else(|| Report::error(EX_UNEXPECTED, "NO_PLAN", "run has no accepted plan"))?;
+        let accepted: Plan = self.get_json(&hash)?;
+        let mut live: Vec<&nox_core::state::TaskState> = run
+            .state
+            .tasks
+            .values()
+            .filter(|t| t.status != TaskStatus::Superseded)
+            .collect();
+        live.sort_by_key(|t| t.seq);
+        let tasks: Vec<TaskCard> = live
+            .iter()
+            .filter_map(|t| cards.get(&t.id).cloned())
+            .collect();
+        let groups = accepted
+            .groups
+            .iter()
+            .map(|g| {
+                let mut g = g.clone();
+                g.task_ids = live
+                    .iter()
+                    .filter(|t| t.group_id == g.id)
+                    .map(|t| t.id.clone())
+                    .collect();
+                g
+            })
+            .collect();
+        Ok(Plan {
+            plan_version: accepted.plan_version,
+            design_version: accepted.design_version,
+            tasks,
+            groups,
+        })
+    }
+
     fn lint_config(&self) -> LintConfig {
         LintConfig {
             max_dependency_depth: self.config.limits.max_dependency_depth,
@@ -753,6 +819,12 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
                 ),
             ));
         }
+        // a task of a running plan waits for a split (ladder R4): the reply names it by child id
+        if run.open_request().is_none()
+            && run.state.tasks.values().any(|t| t.split_request.is_some())
+        {
+            return split_reply(&mut p, &mut run, &reply, lines);
+        }
         let Some((request_id, kind)) = run.open_request() else {
             let answered = run
                 .last_request_answered()
@@ -945,6 +1017,166 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
 enum Either {
     Design(Box<Design>),
     Plan(Plan),
+}
+
+/// Answer to an open split request (ladder R4). The reply names its task by the children's ids
+/// (`T3.1` → `T3`); a reply that names none is judged against the only open request.
+fn split_reply(p: &mut Project, run: &mut Run, reply: &str, mut lines: Vec<Line>) -> R<Report> {
+    use nox_core::split::{self, SplitLimits};
+    let open: Vec<(String, String)> = run
+        .state
+        .tasks
+        .values()
+        .filter_map(|t| t.split_request.clone().map(|r| (t.id.clone(), r)))
+        .collect();
+    let named = planner::extract_json(reply)
+        .ok()
+        .and_then(|j| j["children"][0]["id"].as_str().map(str::to_string))
+        .and_then(|id| split::parent_of(&id).map(str::to_string));
+    let target = match (&named, open.as_slice()) {
+        (Some(t), _) if open.iter().any(|(id, _)| id == t) => {
+            open.iter().find(|(id, _)| id == t).cloned()
+        }
+        (_, [only]) => Some(only.clone()),
+        _ => None,
+    };
+    let Some((task_id, request_id)) = target else {
+        let waiting: Vec<&str> = open.iter().map(|(t, _)| t.as_str()).collect();
+        return Err(Report::error(
+            EX_USAGE,
+            "SPLIT_REPLY_UNMATCHED",
+            format!(
+                "the reply names no task that waits for a split (waiting: {}); child ids look like `T3.1`",
+                waiting.join(", ")
+            ),
+        ));
+    };
+    let raw = p.put_artifact(reply.as_bytes(), "planner_reply")?;
+    let design = p.approved_design(run)?;
+    let cards = p.task_cards(run);
+    let parent = cards.get(&task_id).cloned().ok_or_else(|| {
+        Report::error(
+            EX_UNEXPECTED,
+            "NO_CARD",
+            format!("no task card for {task_id}"),
+        )
+    })?;
+    let plan = p.current_plan(run, &cards)?;
+    let limits = SplitLimits {
+        max_depth: p.config.limits.max_split_depth,
+        ..Default::default()
+    };
+    let parsed = planner::parse_split_reply(
+        reply,
+        &parent,
+        &plan,
+        &design,
+        &p.lint_config(),
+        p.allowed_programs(),
+        &limits,
+    );
+    match parsed {
+        Parsed::Invalid { json, errors } => {
+            p.emit1(
+                run,
+                EventPayload::PlanReceived {
+                    request_id: request_id.clone(),
+                    raw_artifact: Some(raw),
+                    parsed_artifact: None,
+                    lint_errors: lint_json(&errors),
+                },
+            )?;
+            let round = run.invalid_replies(&request_id);
+            let max = p.config.planner.max_repair_rounds;
+            if round > max {
+                // the task stays parked: `nox retry` / `nox abandon` decide, the run is not paused
+                p.sync_run_row(run)?;
+                lines.push(Line::new(
+                    json!({"type":"needs_human","run_id":run.id,"request_id":request_id,"task_id":task_id,"errors":lint_json(&errors)}),
+                    format!("reply for {request_id} is still invalid after {max} repair round(s); {task_id} stays with a human (`nox retry {task_id}` or `nox abandon {task_id}`). Errors:"),
+                ));
+                lines.extend(error_lines(&errors));
+                return Ok(Report::new(EX_UNRESOLVED, lines));
+            }
+            let text = planner::repair_prompt(&request_id, json.as_ref(), &errors, round);
+            let path = planner::repair_path(&p.root, &request_id, round);
+            atomic_write(&path, text.as_bytes()).map_err(io_err)?;
+            p.sync_run_row(run)?;
+            lines.push(Line::new(
+                json!({"type":"reply_invalid","run_id":run.id,"request_id":request_id,"round":round,"max_rounds":max,"errors":lint_json(&errors)}),
+                format!("reply for {request_id} is invalid (repair round {round} of {max}):"),
+            ));
+            lines.extend(error_lines(&errors));
+            lines.push(Line::new(
+                json!({"type":"prompt_written","run_id":run.id,"request_id":request_id,"kind":"repair","path":path.display().to_string(),"instruction":planner::MANUAL_PASTE_INSTRUCTION}),
+                format!("repair prompt written: {}\n{}", path.display(), planner::MANUAL_PASTE_INSTRUCTION),
+            ));
+            Ok(Report::new(EX_VALIDATION, lines))
+        }
+        Parsed::Valid {
+            value: children,
+            json,
+            warnings,
+        } => {
+            let patch = p.put_artifact(
+                &serde_json::to_vec_pretty(&json).expect("json serializes"),
+                "split_patch",
+            )?;
+            let group = run
+                .state
+                .tasks
+                .get(&task_id)
+                .map(|t| t.group_id.clone())
+                .filter(|g| !g.is_empty());
+            let mut batch = vec![(
+                None,
+                EventPayload::PlanReceived {
+                    request_id: request_id.clone(),
+                    raw_artifact: Some(raw),
+                    parsed_artifact: Some(patch.clone()),
+                    lint_errors: vec![],
+                },
+            )];
+            let mut hashes = Vec::new();
+            for c in &children {
+                let bytes = serde_json::to_vec_pretty(c).expect("card serializes");
+                let h = p.put_artifact(&bytes, "task_card")?;
+                batch.push((
+                    Some(c.id.clone()),
+                    EventPayload::TaskCreated {
+                        card_artifact: Some(h.clone()),
+                        parent: Some(task_id.clone()),
+                        card: Some(Box::new(c.clone())),
+                        group_id: group.clone(),
+                    },
+                ));
+                hashes.push(h);
+            }
+            let ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
+            batch.push((
+                Some(task_id.clone()),
+                EventPayload::TaskSplit {
+                    children: ids.clone(),
+                    plan_patch_artifact: Some(patch),
+                },
+            ));
+            p.emit(run, batch)?;
+            let seq = run.events.last().map(|e| e.seq).unwrap_or(0);
+            p.store
+                .record_split(run.id, &task_id, &children, &hashes, seq)
+                .map_err(store_err)?;
+            p.sync_run_row(run)?;
+            lines.push(Line::new(
+                json!({"type":"split_accepted","run_id":run.id,"task_id":task_id,"children":ids}),
+                format!(
+                    "{task_id} split into {}; what waited for it now waits for all of them. Continue with `nox resume`",
+                    ids.join(", ")
+                ),
+            ));
+            lines.extend(warning_lines(&warnings));
+            Ok(Report::new(EX_OK, lines))
+        }
+    }
 }
 
 /// Approval screen for the design awaiting approval (NOX spec Phase 3 req4).

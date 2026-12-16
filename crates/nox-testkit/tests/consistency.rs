@@ -137,7 +137,7 @@ fn reader_and_writer(name: &str, overlap_mode: &str, reads: &str, stubs: &[&str]
     let p = project(name, &[("auth/hash.py", STUB), ("lib/util.py", "x = 1\n")]);
     p.config_with(2, &format!("read_write_overlap = \"{overlap_mode}\""), "");
     p.script(json!({
-        "W": [writes(600, &[(reads, GOOD)])],
+        "W": [writes(2000, &[(reads, GOOD)])],
         "R": [writes(600, &[("api/r.py", "r = 1\n")])],
     }));
     let mut w = task("W", &[reads], &[]);

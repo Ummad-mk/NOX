@@ -114,6 +114,8 @@ pub struct Loaded {
     pub acceptance: Vec<Acceptance>,
     /// the design's contracts (O3 signature checks, in-flight rule)
     pub contracts: Vec<Contract>,
+    /// the design's conventions (shown to the planner when a task is split)
+    pub conventions: Option<serde_json::Value>,
     pub groups: Vec<TaskGroup>,
     /// the last event that moved the integration head was `IntegrationReset`
     pub reset_last: bool,
@@ -158,6 +160,7 @@ pub fn load(
     let mut goal = String::new();
     let mut acceptance = Vec::new();
     let mut contracts = Vec::new();
+    let mut conventions = None;
     let mut groups = Vec::new();
     let mut reset_last = false;
     let json_of = |h: &Option<String>| -> Option<serde_json::Value> {
@@ -176,6 +179,7 @@ pub fn load(
                     acceptance =
                         serde_json::from_value(v["acceptance"].clone()).unwrap_or_default();
                     contracts = serde_json::from_value(v["contracts"].clone()).unwrap_or_default();
+                    conventions = Some(v["conventions"].clone()).filter(|c| !c.is_null());
                 }
             }
             EventPayload::PlanReceived {
@@ -219,6 +223,7 @@ pub fn load(
         goal,
         acceptance,
         contracts,
+        conventions,
         groups,
         reset_last,
     })
@@ -255,6 +260,7 @@ struct Engine<'o> {
     interrupted: bool,
     acceptance: Vec<Acceptance>,
     contracts: Vec<Contract>,
+    conventions: Option<serde_json::Value>,
     groups: Vec<TaskGroup>,
     ckpt_pending: bool,
     ckpt_n: u32,
@@ -522,9 +528,57 @@ impl Engine<'_> {
                         change,
                     },
                 );
+                // R4: ask the planner to split the task; the task waits for the reply
+                if to == 4 {
+                    if let EventPayload::FailureClassified {
+                        evidence_excerpt, ..
+                    } = &events[i]
+                    {
+                        let request = self.split_request(task_id, evidence_excerpt);
+                        events.insert(i + 2, request);
+                    }
+                }
             }
         }
         events
+    }
+
+    /// The `PlanRequested{split}` event for `task_id`, with its prompt written to
+    /// `.nox/prompts/<request_id>.md` for the manual planner (`nox plan --reply` answers it).
+    fn split_request(&self, task_id: &str, failure: &str) -> EventPayload {
+        let request_id = nox_core::step::next_split_request_id(&self.state, task_id);
+        let mut artifact = None;
+        if let Some(card) = self.cards.get(task_id) {
+            let contracts: Vec<Contract> = self
+                .contracts
+                .iter()
+                .filter(|c| card.contracts.contains(&c.id))
+                .cloned()
+                .collect();
+            let limits = nox_core::split::SplitLimits {
+                max_depth: self.state.config.max_split_depth,
+                ..Default::default()
+            };
+            let text = nox_intel::planner::render_split_prompt(
+                card,
+                failure,
+                self.conventions.as_ref(),
+                &contracts,
+                &limits,
+                &self.state.config.allowed_programs,
+            );
+            let _ = atomic_write(
+                nox_intel::planner::prompt_path(&self.root, &request_id),
+                text.as_bytes(),
+            );
+            artifact = self.artifacts.put(text.as_bytes(), "prompt").ok();
+        }
+        EventPayload::PlanRequested {
+            request_id,
+            prompt_artifact: artifact,
+            planner_kind: PlannerKind::Split,
+            prompt_version: Some(nox_intel::planner::SPLIT_TEMPLATE_VERSION.into()),
+        }
     }
 
     /// Unfinished tasks (other than `task_id`, and not depending on it) that own one of `paths`.
@@ -636,6 +690,20 @@ impl Engine<'_> {
                         .unwrap_or_default()
                 ),
             ),
+            EventPayload::PlanRequested {
+                request_id,
+                planner_kind: PlannerKind::Split,
+                ..
+            } => {
+                let path = nox_intel::planner::prompt_path(&self.root, request_id);
+                self.line(
+                    json!({"type":"split_requested","task_id":task,"request_id":request_id,"prompt":path.display().to_string()}),
+                    format!(
+                        "  {task} needs a split: paste {} into your AI chat, then `nox plan --reply <file>` and `nox resume`",
+                        path.display()
+                    ),
+                );
+            }
             EventPayload::EdgeAdded {
                 other_id, reason, ..
             } if reason == "stub_not_implemented" => self.line(
@@ -1891,7 +1959,21 @@ impl Engine<'_> {
                 self.human_stop.clone().unwrap_or_default()
             }
             EX_UNRESOLVED => {
-                "some tasks need a human (see `nox tasks`); the rest are merged".to_string()
+                let waiting: Vec<String> = self
+                    .state
+                    .tasks
+                    .values()
+                    .filter(|t| t.split_request.is_some())
+                    .map(|t| t.id.clone())
+                    .collect();
+                if waiting.is_empty() {
+                    "some tasks need a human (see `nox tasks`); the rest are merged".to_string()
+                } else {
+                    format!(
+                        "{} wait(s) for a split reply (`nox plan --reply <file>`, then `nox resume`); the rest are merged",
+                        waiting.join(", ")
+                    )
+                }
             }
             EX_RESOURCE_GUARD => "free RAM stayed below parallel.min_free_ram_mb".to_string(),
             _ => self
@@ -2151,6 +2233,7 @@ fn start(
         interrupted: false,
         acceptance: loaded.acceptance,
         contracts: loaded.contracts,
+        conventions: loaded.conventions,
         groups: loaded.groups,
         ckpt_pending: false,
         ckpt_n: 0,
@@ -2311,15 +2394,20 @@ pub fn tasks(root: &Path) -> Report {
     for t in ts {
         let backend = t.model_id.clone().unwrap_or_else(|| "-".into());
         lines.push(Line::new(
-            json!({"type":"task","task_id":t.id,"status":t.status,"attempts_counted":t.attempts_counted,"attempts_total":t.attempts_total,"backend":t.model_id,"depends_on":t.depends_on,"locks":t.locks}),
+            json!({"type":"task","task_id":t.id,"status":t.status,"attempts_counted":t.attempts_counted,"attempts_total":t.attempts_total,"backend":t.model_id,"depends_on":t.depends_on,"locks":t.locks,"split_request":t.split_request}),
             format!(
-                "{:<8} {:<12} {:>3}/{:<4} {:<14} {}",
+                "{:<8} {:<12} {:>3}/{:<4} {:<14} {}{}",
                 t.id,
                 enum_str(&t.status),
                 t.attempts_counted,
                 t.attempts_total,
                 backend,
-                t.depends_on.join(",")
+                t.depends_on.join(","),
+                if t.split_request.is_some() {
+                    "  (waits for a split reply)"
+                } else {
+                    ""
+                }
             ),
         ));
     }
@@ -2623,14 +2711,21 @@ pub fn explain(root: &Path, task: &str) -> Report {
         })
         .map(|d| format!("{d} ({})", enum_str(&state.tasks[d].status)))
         .collect();
-    let advice = match t.status {
-        TaskStatus::NeedsHuman => format!(
+    let advice = match (&t.split_request, t.status) {
+        (Some(request), _) => format!(
+            "waits for a split: paste {} into your AI chat, then `nox plan --reply <file>` and `nox resume` (or `nox retry {task}` to try it again unsplit)",
+            nox_intel::planner::prompt_path(root, request).display()
+        ),
+        (None, TaskStatus::NeedsHuman) => format!(
             "needs a human: fix the cause (see the last failure), then `nox retry {task}`, or `nox abandon {task}`"
         ),
-        TaskStatus::Blocked => format!("blocked by {}; fix or abandon those first", blockers.join(", ")),
-        TaskStatus::Pending if !blockers.is_empty() => format!("waiting for {}", blockers.join(", ")),
-        TaskStatus::Done => "merged into the integration branch".into(),
-        _ => "in progress".into(),
+        (None, TaskStatus::Superseded) => "split into smaller tasks (its dependents wait for them)".into(),
+        (None, _) => match t.status {
+            TaskStatus::Blocked => format!("blocked by {}; fix or abandon those first", blockers.join(", ")),
+            TaskStatus::Pending if !blockers.is_empty() => format!("waiting for {}", blockers.join(", ")),
+            TaskStatus::Done => "merged into the integration branch".into(),
+            _ => "in progress".into(),
+        },
     };
     if let Some((class, evidence)) = &t.last_failure {
         lines.push(Line::new(

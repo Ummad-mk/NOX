@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 pub const DESIGN_TEMPLATE: &str = include_str!("../../../prompts/planner_design_v1.md");
 pub const DECOMPOSE_TEMPLATE: &str = include_str!("../../../prompts/planner_decompose_v1.md");
+pub const SPLIT_TEMPLATE: &str = include_str!("../../../prompts/planner_split_v1.md");
 pub const DESIGN_TEMPLATE_VERSION: &str = "planner_design_v1";
 pub const DECOMPOSE_TEMPLATE_VERSION: &str = "planner_decompose_v1";
+pub const SPLIT_TEMPLATE_VERSION: &str = "planner_split_v1";
 
 /// A pending planner request. `prompt` is written to `.nox/prompts/<request_id>.md`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,7 +53,7 @@ pub fn template_version(kind: PlannerKind) -> &'static str {
         PlannerKind::Design => DESIGN_TEMPLATE_VERSION,
         PlannerKind::Decompose => DECOMPOSE_TEMPLATE_VERSION,
         PlannerKind::Replan => "planner_replan_v1",
-        PlannerKind::Split => "planner_split_v1",
+        PlannerKind::Split => SPLIT_TEMPLATE_VERSION,
         PlannerKind::Critique => "planner_critique_v1",
         PlannerKind::Diagnose => "planner_diagnose_v1",
         PlannerKind::TestsRepair => "planner_tests_repair_v1",
@@ -215,6 +217,44 @@ pub fn render_decompose_prompt(
         s.push_str("\n\n");
     }
     s.push_str(&schema_block(&nox_protocol::plan_schema()));
+    s
+}
+
+/// Prompt asking the planner to split `parent` (ladder R4). `failure` is what the last attempts
+/// ended with; `contracts` are the design's contracts for the parent's files.
+pub fn render_split_prompt(
+    parent: &nox_protocol::TaskCard,
+    failure: &str,
+    conventions: Option<&serde_json::Value>,
+    contracts: &[nox_protocol::Contract],
+    limits: &nox_core::split::SplitLimits,
+    allowed_programs: &[String],
+) -> String {
+    let mut s = String::from(SPLIT_TEMPLATE);
+    s.push_str("\n<task>\n```json\n");
+    s.push_str(&serde_json::to_string_pretty(parent).expect("card serializes"));
+    s.push_str("\n```\n</task>\n\n");
+    if !contracts.is_empty() {
+        s.push_str("<contracts>\n```json\n");
+        s.push_str(&serde_json::to_string_pretty(contracts).expect("contracts serialize"));
+        s.push_str("\n```\n</contracts>\n\n");
+    }
+    if let Some(c) = conventions {
+        s.push_str("<conventions>\n```json\n");
+        s.push_str(&serde_json::to_string_pretty(c).expect("conventions serialize"));
+        s.push_str("\n```\n</conventions>\n\n");
+    }
+    s.push_str("<failure>\n<data>\n");
+    s.push_str(failure.trim());
+    s.push_str("\n</data>\n</failure>\n\n<limits>\n");
+    s.push_str(&format!(
+        "children: {} to {}\nmax_split_depth: {}\nallowed_programs: {}\n</limits>\n\n",
+        limits.min_children,
+        limits.max_children,
+        limits.max_depth,
+        allowed_programs.join(", ")
+    ));
+    s.push_str(&schema_block(&nox_protocol::split_schema()));
     s
 }
 
@@ -440,6 +480,51 @@ pub fn parse_plan_reply(
     }
 }
 
+/// Extract → schema → typed `SplitReply` → complete the cards from `parent` → split rules (S1–S6)
+/// → P11 auto-fix → `plan::lint` (P1–P11) on `plan` with `parent` replaced by the children.
+/// The value is the finished children, ready to become tasks.
+pub fn parse_split_reply(
+    reply: &str,
+    parent: &nox_protocol::TaskCard,
+    plan: &nox_protocol::Plan,
+    design: &Design,
+    cfg: &LintConfig,
+    allowed_programs: &[String],
+    limits: &nox_core::split::SplitLimits,
+) -> Parsed<Vec<nox_protocol::TaskCard>> {
+    use nox_core::split;
+    let invalid =
+        |json: Option<serde_json::Value>, errors: Vec<LintMsg>| Parsed::Invalid { json, errors };
+    let (typed, _) =
+        match extract_and_type::<nox_protocol::SplitReply>(reply, &nox_protocol::split_schema()) {
+            Ok(x) => x,
+            Err((json, errors)) => return invalid(json, errors),
+        };
+    let children = split::complete(parent, typed.children);
+    let shown = serde_json::json!({ "children": children });
+    let rule_errors = split::check(parent, &children, limits);
+    if !rule_errors.is_empty() {
+        let errors = rule_errors.iter().map(LintMsg::from_lint).collect();
+        return invalid(Some(shown), errors);
+    }
+    let (patched, fixes) = plan::auto_fix_p11(&split::patched(plan, &parent.id, &children));
+    let mut lint = plan::lint(&patched, design, cfg, allowed_programs);
+    lint.extend(fixes);
+    let (errors, warnings) = split_severity(&lint);
+    if !errors.is_empty() {
+        return invalid(Some(shown), errors);
+    }
+    let done: Vec<nox_protocol::TaskCard> = children
+        .iter()
+        .filter_map(|c| patched.tasks.iter().find(|t| t.id == c.id).cloned())
+        .collect();
+    Parsed::Valid {
+        json: serde_json::json!({ "children": done }),
+        value: done,
+        warnings,
+    }
+}
+
 /// Repair prompt (`.nox/prompts/<request_id>-repair<n>.md`): previous JSON, the error list
 /// (code, path, message) and "Return the full corrected JSON in one ```json block".
 pub fn repair_prompt(
@@ -586,7 +671,7 @@ mod tests {
         for t in [
             DESIGN_TEMPLATE,
             DECOMPOSE_TEMPLATE,
-            include_str!("../../../prompts/planner_split_v1.md"),
+            SPLIT_TEMPLATE,
             include_str!("../../../prompts/planner_replan_v1.md"),
             include_str!("../../../prompts/planner_critique_v1.md"),
         ] {

@@ -381,6 +381,8 @@ pub fn for_task(
         boundary_violations: n("BOUNDARY_VIOLATION"),
         timeout_used_r1: n("TIMEOUT") > 0,
         oom_used_r1: n("OOM") > 0,
+        // `T7.1.1` has been split twice: the id carries the depth
+        split_depth: crate::split::depth_of(&t.id),
         current_model_rank: current_rank,
         max_model_rank: cfg
             .endpoints
@@ -398,7 +400,6 @@ pub fn for_task(
         max_replans_per_run: cfg.max_replans_per_run,
         has_stronger_model: stronger.is_some(),
         // R4 and R6 need the planner round trip, which the runtime does not have yet
-        no_split: true,
         no_replan: true,
         ..Default::default()
     };
@@ -442,6 +443,7 @@ pub fn for_task(
             change["set_level"] = (d.change.set_level.unwrap_or(t.level + 1).min(5)).into()
         }
         (Rung::R3, _) => change["context"] = "wide".into(),
+        (Rung::R4, _) => change["split"] = true.into(),
         (Rung::R5, Some((id, e))) => {
             change["model"] = id.into();
             change["min_rank"] = e.rank.into();
