@@ -11,6 +11,11 @@ use serde_json::{json, Value};
 /// T2 writes b.txt and c.txt but the mock only ever writes b.txt: the same failure three times.
 /// T3 depends on T2; T9 is independent.
 fn project_with_a_task_too_big_for_the_agent(name: &str) -> (Proj, i64) {
+    project_with_group_checks(name, vec![])
+}
+
+/// The same run, with `group_checks` as the integration checks of its one group.
+fn project_with_group_checks(name: &str, group_checks: Vec<Check>) -> (Proj, i64) {
     let p = project(name, &[]);
     p.config(
         1,
@@ -36,7 +41,11 @@ fn project_with_a_task_too_big_for_the_agent(name: &str) -> (Proj, i64) {
     );
     let t3 = with(task("T3", &["d.txt"], &["T2"]), "test -f d.txt");
     let t9 = with(task("T9", &["z.txt"], &[]), "test -f z.txt");
-    let run = p.seed(vec![t1, t2, t3, t9]);
+    let run = p.seed_plan(
+        vec![t1, t2, t3, t9],
+        vec![("G1", vec!["T1", "T2", "T3", "T9"], group_checks)],
+        vec![],
+    );
     (p, run)
 }
 
@@ -290,4 +299,36 @@ fn retry_cancels_the_split_request_and_gives_the_task_a_fresh_budget() {
     // with no split open a reply has nothing to answer
     let report = plan_reply(&p.dir, &good_reply(&p));
     assert_ne!(report.code, 0);
+}
+
+#[test]
+fn a_groups_integration_checks_still_run_after_one_of_its_tasks_was_split() {
+    // the group lists T2, which the split supersedes: its checks must follow the children
+    let group_check = sh_check_at(
+        "G1-all-files",
+        OracleTier::O4,
+        "test -f a.txt && test -f b.txt && test -f c.txt && test -f d.txt && test -f z.txt",
+    );
+    let (p, run) = project_with_group_checks("r4-group", vec![group_check]);
+    let (code, _) = p.run(None);
+    assert_eq!(code, 4);
+    assert_eq!(plan_reply(&p.dir, &good_reply(&p)).code, 0);
+    let (code, lines) = p.run_mode(None, true);
+    assert_eq!(code, 0, "{lines:#?}");
+    let ran: Vec<CheckStatus> = events(&p, run)
+        .into_iter()
+        .filter_map(|e| match e {
+            EventPayload::CheckFinished {
+                check_id,
+                phase: CheckPhase::Checkpoint,
+                status,
+                ..
+            } if check_id == "G1-all-files" => Some(status),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !ran.is_empty() && ran.iter().all(|s| *s == CheckStatus::Pass),
+        "the group check ran at a checkpoint and passed: {ran:?}"
+    );
 }

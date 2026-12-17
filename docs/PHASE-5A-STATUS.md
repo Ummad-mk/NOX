@@ -63,6 +63,7 @@ Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c**
 - **Done (5a.11b):** the reply is checked against split rules S1 to S6 (2 to 4 children, ids, write set inside the parent's and covering it, contracts from the parent, dependencies on siblings only) and the patched plan goes through the plan lint P1 to P11; an invalid reply gets a repair prompt like any planner reply
 - **Done (5a.11b):** the parent becomes `superseded`; whatever depended on it or conflicted with it now refers to all its children; `max_split_depth` is read from the id (`T7.1.1` is depth 2), and at that depth R4 is skipped (R5, else a human)
 - **Done (5a.11b):** tests: the pure split rules, the reducer, the reply parser and prompt, and scenarios with a canned reply (park, reply and resume with the dependent waiting for both children, invalid reply with repair, no JSON, retry)
+- **Done (5a.11b2, fix):** a split no longer wipes the run's groups, and the children replace the parent in its group, so group integration checks still run after a split
 - **Open (5a.11c):** R6 replan with a failure report, completed tasks frozen, `max_replans_per_run`, contract changes only after approval
 - **Open (Phase 7):** lessons in the wide context
 
