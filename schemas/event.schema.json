@@ -1040,6 +1040,14 @@
             "kind": {
               "const": "ReplanApplied",
               "type": "string"
+            },
+            "new_task_ids": {
+              "default": [],
+              "description": "the tasks the replan created (their `TaskCreated` came first); every other task that\nis not frozen and not finished is superseded",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [

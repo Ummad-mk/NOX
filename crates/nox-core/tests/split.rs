@@ -2,7 +2,7 @@
 //! parent for its children everywhere, and the ladder asks for a split until the id is too deep.
 
 use nox_core::ladder::for_task;
-use nox_core::state::{CoreConfig, State, TaskState};
+use nox_core::state::{State, TaskState};
 use nox_core::step::{next_split_request_id, step};
 use nox_protocol::*;
 use serde_json::json;
@@ -199,7 +199,7 @@ fn retry_on_a_parked_task_drops_its_split_request() {
 
 #[test]
 fn the_ladder_asks_for_a_split_until_the_id_is_too_deep() {
-    let cfg = CoreConfig::default(); // max_split_depth 2
+    let cfg = State::new(1); // max_split_depth 2
     let mut t = TaskState::new("T7", TaskKind::Implement, "c", 2, vec![]);
     t.attempts_counted = 1;
     let (_, to, change) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
@@ -212,19 +212,19 @@ fn the_ladder_asks_for_a_split_until_the_id_is_too_deep() {
             .1,
         4
     );
-    // T7.1.1 has been split twice already: nothing stronger and no replan, so a human
+    // T7.1.1 has been split twice already and nothing is stronger: the run is replanned
     t.id = "T7.1.1".into();
     assert_eq!(
         for_task(&t, FailureClass::TaskTooLarge, "l", &cfg)
             .unwrap()
             .1,
-        7
+        6
     );
 }
 
 #[test]
 fn three_identical_failures_go_to_a_split_when_nothing_is_stronger() {
-    let cfg = CoreConfig::default();
+    let cfg = State::new(1);
     let mut t = TaskState::new("T7", TaskKind::Implement, "c", 2, vec![]);
     t.attempts_counted = 2;
     t.signature_history = vec!["x".into(), "x".into()];

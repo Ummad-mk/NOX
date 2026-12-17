@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-13:** **5a.1–5a.10** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9, #34 for 5a.10). **5a.11a** (R3 + R5, PR #35) is merged; **5a.11b** (R4, PR #36) is merged; **5a.11c**, **5a.12** and **5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.10** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9, #34 for 5a.10). **5a.11a** (R3 + R5, PR #35) is merged; **5a.11b** (R4, PR #36) is merged; **5a.11c-1** (R6, replan) is built and in review; **5a.11c-2**, **5a.12** and **5a.13** are not started.
 
 ---
 
@@ -64,7 +64,11 @@ Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c**
 - **Done (5a.11b):** the parent becomes `superseded`; whatever depended on it or conflicted with it now refers to all its children; `max_split_depth` is read from the id (`T7.1.1` is depth 2), and at that depth R4 is skipped (R5, else a human)
 - **Done (5a.11b):** tests: the pure split rules, the reducer, the reply parser and prompt, and scenarios with a canned reply (park, reply and resume with the dependent waiting for both children, invalid reply with repair, no JSON, retry)
 - **Done (5a.11b2, fix):** a split no longer wipes the run's groups, and the children replace the parent in its group, so group integration checks still run after a split
-- **Open (5a.11c):** R6 replan with a failure report, completed tasks frozen, `max_replans_per_run`, contract changes only after approval
+- **Done (5a.11c-1):** R6 (replan, without contract changes): when a task cannot be split or moved to a stronger backend, or a checkpoint fails a second time with a new cause, the task is parked and new dispatch stops; attempts in flight finish, then the run ends with exit 4 and a replan prompt in `.nox/prompts/R<run>-replan-<n>.md` (failure report, the finished tasks, the cards to replace). The reply (`{"tasks": [...], "groups": [...]}`) goes in with `nox plan --reply <file>`, then `nox resume`
+- **Done (5a.11c-1):** the reply replaces everything that is not finished: `done` tasks are frozen, the new tasks have new ids `T<n>`, depend only on frozen or new tasks, and are in exactly one group (rules R1 to R4); the plan they leave goes through the plan lint P1 to P11. A reply that carries `contracts`, `conventions` or `design` is refused (R5). `limits.max_replans_per_run` is the budget and only one replan is open at a time; `nox retry` / `nox abandon` on the task that asked cancels it
+- **Done (5a.11c-1):** groups follow a replan: the reply's groups are added to the run's groups (a group keeps its integration checks), and replaced tasks leave their groups
+- **Done (5a.11c-1):** tests: the pure replan rules and merge, the reducer (park, apply, cancel), the ladder (one at a time, budget), the prompt builder and reply parser, and scenarios with a canned reply (park and quiet run, reply and resume with the group check, invalid reply with repair and a refused contract change, retry, no budget, a second checkpoint failure)
+- **Open (5a.11c-2):** the contract change protocol: approval of a contract diff, stubs regenerated, done tasks that implement or consume a changed contract back to pending (see the design notes in DECISIONS)
 - **Open (Phase 7):** lessons in the wide context
 
 ### 5a.12 Efficiency engine + bench
@@ -99,7 +103,7 @@ Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c**
 | 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
 | 5a.9 Checkpoint / bisect / S10 | Done (merged, PR #33) |
 | 5a.10 In-flight / O3 / frozen | Done (merged, PR #34) |
-| 5a.11 Ladder R3–R6 / S3 | R3 + R5 done (merged, PR #35); R4 done (merged, PR #36); R6 remaining |
+| 5a.11 Ladder R3–R6 / S3 | R3 + R5 done (merged, PR #35); R4 done (merged, PR #36); R6 replan done (built, in review); contract change protocol remaining |
 | 5a.12 Efficiency / bench | Remaining |
 | 5a.13 Example / nightly / live / docs | Remaining |
 

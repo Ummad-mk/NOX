@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 pub const DESIGN_TEMPLATE: &str = include_str!("../../../prompts/planner_design_v1.md");
 pub const DECOMPOSE_TEMPLATE: &str = include_str!("../../../prompts/planner_decompose_v1.md");
 pub const SPLIT_TEMPLATE: &str = include_str!("../../../prompts/planner_split_v1.md");
+pub const REPLAN_TEMPLATE: &str = include_str!("../../../prompts/planner_replan_v1.md");
 pub const DESIGN_TEMPLATE_VERSION: &str = "planner_design_v1";
 pub const DECOMPOSE_TEMPLATE_VERSION: &str = "planner_decompose_v1";
 pub const SPLIT_TEMPLATE_VERSION: &str = "planner_split_v1";
+pub const REPLAN_TEMPLATE_VERSION: &str = "planner_replan_v1";
 
 /// A pending planner request. `prompt` is written to `.nox/prompts/<request_id>.md`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,7 +54,7 @@ pub fn template_version(kind: PlannerKind) -> &'static str {
     match kind {
         PlannerKind::Design => DESIGN_TEMPLATE_VERSION,
         PlannerKind::Decompose => DECOMPOSE_TEMPLATE_VERSION,
-        PlannerKind::Replan => "planner_replan_v1",
+        PlannerKind::Replan => REPLAN_TEMPLATE_VERSION,
         PlannerKind::Split => SPLIT_TEMPLATE_VERSION,
         PlannerKind::Critique => "planner_critique_v1",
         PlannerKind::Diagnose => "planner_diagnose_v1",
@@ -255,6 +257,58 @@ pub fn render_split_prompt(
         allowed_programs.join(", ")
     ));
     s.push_str(&schema_block(&nox_protocol::split_schema()));
+    s
+}
+
+/// Pretty JSON of anything serializable, so the prompt builders can take values of any type.
+trait Pretty {
+    fn pretty(&self) -> String;
+}
+
+impl<T: serde::Serialize + ?Sized> Pretty for T {
+    fn pretty(&self) -> String {
+        serde_json::to_string_pretty(self).expect("serializes")
+    }
+}
+
+/// Prompt asking the planner to replan the run (ladder R6). `report` says what failed; `finished`
+/// is a compact list of the frozen tasks; `replace` are the full cards of what is replaced.
+/// `first_id` is the number the new ids start at (`T<first_id>`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_replan_prompt(
+    report: &serde_json::Value,
+    finished: &serde_json::Value,
+    replace: &[nox_protocol::TaskCard],
+    conventions: Option<&serde_json::Value>,
+    contracts: &[nox_protocol::Contract],
+    first_id: u64,
+    max_tasks: u32,
+    allowed_programs: &[String],
+) -> String {
+    let json = |v: &dyn Pretty| v.pretty();
+    let mut s = String::from(REPLAN_TEMPLATE);
+    s.push_str("\n<failure_report>\n<data>\n```json\n");
+    s.push_str(&json(report));
+    s.push_str("\n```\n</data>\n</failure_report>\n\n<finished>\n```json\n");
+    s.push_str(&json(finished));
+    s.push_str("\n```\n</finished>\n\n<replace>\n```json\n");
+    s.push_str(&json(&replace));
+    s.push_str("\n```\n</replace>\n\n");
+    if !contracts.is_empty() {
+        s.push_str("<contracts>\n```json\n");
+        s.push_str(&json(&contracts));
+        s.push_str("\n```\n</contracts>\n\n");
+    }
+    if let Some(c) = conventions {
+        s.push_str("<conventions>\n```json\n");
+        s.push_str(&json(c));
+        s.push_str("\n```\n</conventions>\n\n");
+    }
+    s.push_str(&format!(
+        "<limits>\nfirst new id: T{first_id}\nmax_tasks: {max_tasks}\nallowed_programs: {}\n</limits>\n\n",
+        allowed_programs.join(", ")
+    ));
+    s.push_str(&schema_block(&nox_protocol::replan_schema()));
     s
 }
 
@@ -525,6 +579,70 @@ pub fn parse_split_reply(
     }
 }
 
+/// Extract → schema → typed `ReplanReply` → refuse contract changes → replan rules (R1–R4) → P11
+/// auto-fix → `plan::lint` (P1–P11) on the plan the replan leaves: the frozen tasks plus the new
+/// ones. `existing` is every task id the run ever had, `frozen` the done ones.
+pub fn parse_replan_reply(
+    reply: &str,
+    current: &nox_protocol::Plan,
+    frozen: &std::collections::BTreeSet<String>,
+    existing: &std::collections::BTreeSet<String>,
+    design: &Design,
+    cfg: &LintConfig,
+    allowed_programs: &[String],
+) -> Parsed<nox_protocol::ReplanReply> {
+    use nox_core::replan;
+    let invalid =
+        |json: Option<serde_json::Value>, errors: Vec<LintMsg>| Parsed::Invalid { json, errors };
+    let (typed, json) = match extract_and_type::<nox_protocol::ReplanReply>(
+        reply,
+        &nox_protocol::replan_schema(),
+    ) {
+        Ok(x) => x,
+        Err((json, errors)) => return invalid(json, errors),
+    };
+    // contracts and conventions are fixed in this part: a reply that carries them is refused
+    if ["contracts", "conventions", "design"]
+        .iter()
+        .any(|k| json.get(k).is_some())
+    {
+        return invalid(
+            Some(json),
+            vec![LintMsg::new(
+                "R5",
+                "",
+                "contract and convention changes are not supported yet: leave `contracts`, `conventions` and `design` out and keep to the design as it is",
+            )],
+        );
+    }
+    let rule_errors = replan::check(&typed, existing, frozen);
+    if !rule_errors.is_empty() {
+        let errors = rule_errors.iter().map(LintMsg::from_lint).collect();
+        return invalid(Some(json), errors);
+    }
+    let (merged, fixes) = plan::auto_fix_p11(&replan::merged(current, frozen, &typed));
+    let mut lint = plan::lint(&merged, design, cfg, allowed_programs);
+    lint.extend(fixes);
+    let (errors, warnings) = split_severity(&lint);
+    if !errors.is_empty() {
+        return invalid(Some(json), errors);
+    }
+    let tasks: Vec<nox_protocol::TaskCard> = typed
+        .tasks
+        .iter()
+        .filter_map(|t| merged.tasks.iter().find(|m| m.id == t.id).cloned())
+        .collect();
+    let value = nox_protocol::ReplanReply {
+        tasks,
+        groups: typed.groups,
+    };
+    Parsed::Valid {
+        json: serde_json::to_value(&value).expect("reply serializes"),
+        value,
+        warnings,
+    }
+}
+
 /// Repair prompt (`.nox/prompts/<request_id>-repair<n>.md`): previous JSON, the error list
 /// (code, path, message) and "Return the full corrected JSON in one ```json block".
 pub fn repair_prompt(
@@ -672,7 +790,7 @@ mod tests {
             DESIGN_TEMPLATE,
             DECOMPOSE_TEMPLATE,
             SPLIT_TEMPLATE,
-            include_str!("../../../prompts/planner_replan_v1.md"),
+            REPLAN_TEMPLATE,
             include_str!("../../../prompts/planner_critique_v1.md"),
         ] {
             let head = t.lines().next().unwrap_or("");

@@ -281,6 +281,65 @@ impl Store {
         Ok(())
     }
 
+    /// A replan (ladder R6): rows for the new tasks, the replaced tasks `superseded`, and the
+    /// edges of the replaced tasks dropped. `card_artifacts[i]` is the hash of `tasks[i]`;
+    /// `group_of` gives a new task's group id.
+    pub fn record_replan(
+        &mut self,
+        run_id: i64,
+        superseded: &[String],
+        tasks: &[nox_protocol::TaskCard],
+        card_artifacts: &[String],
+        group_of: &dyn Fn(&str) -> Option<String>,
+        updated_seq: u64,
+    ) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        for id in superseded {
+            tx.execute(
+                "UPDATE tasks SET status='superseded', updated_seq=?3 WHERE run_id=?1 AND task_id=?2",
+                params![run_id, id, updated_seq as i64],
+            )?;
+            tx.execute(
+                "DELETE FROM task_edges WHERE run_id=?1 AND (task_id=?2 OR other_id=?2)",
+                params![run_id, id],
+            )?;
+        }
+        for (i, c) in tasks.iter().enumerate() {
+            let kind = serde_json::to_value(c.kind)?
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            tx.execute(
+                "INSERT OR REPLACE INTO tasks(run_id, task_id, title, kind, status, card_artifact, group_id, updated_seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    run_id,
+                    c.id,
+                    c.title,
+                    kind,
+                    if c.depends_on.is_empty() { "ready" } else { "pending" },
+                    card_artifacts.get(i),
+                    group_of(&c.id),
+                    updated_seq as i64
+                ],
+            )?;
+            for d in &c.depends_on {
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, 'depends_on')",
+                    params![run_id, c.id, d],
+                )?;
+            }
+            for o in &c.conflicts_with {
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, 'conflicts_with')",
+                    params![run_id, c.id, o],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Upsert a task's execution columns (seeded runs have no planning row yet).
     pub fn upsert_task_status(&mut self, run_id: i64, t: &TaskStatusRow) -> Result<()> {
         self.conn_mut().execute(
