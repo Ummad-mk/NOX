@@ -303,4 +303,28 @@ pub fn sh_check(id: &str, script: &str) -> Check {
     }
 }
 
+/// [`sh_check`] at tier `tier` (the plan lint wants an O3+ command check on implement tasks).
+pub fn sh_check_at(id: &str, tier: OracleTier, script: &str) -> Check {
+    match sh_check(id, script) {
+        Check::Command {
+            id,
+            argv,
+            cwd,
+            timeout_s,
+            expect,
+            env,
+            ..
+        } => Check::Command {
+            id,
+            tier,
+            argv,
+            cwd,
+            timeout_s,
+            expect,
+            env,
+        },
+        other => other,
+    }
+}
+
 pub const ALLOW_SH: &str = "[verification]\nallowed_programs = [\"sh\"]\n";

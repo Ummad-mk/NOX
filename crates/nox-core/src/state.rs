@@ -65,6 +65,9 @@ pub struct RunState {
     /// `PlanRequested` events seen (request ids `R<run>-decompose-<n>`)
     #[serde(default)]
     pub plan_requests: u32,
+    /// split requests seen (request ids `R<run>-split-<task>-<n>`)
+    #[serde(default)]
+    pub split_requests: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,6 +124,9 @@ pub struct TaskState {
     /// the last classified failure (class name, evidence excerpt), shown to the next attempt
     #[serde(default)]
     pub last_failure: Option<(String, String)>,
+    /// ladder R4: the open split request this task waits for (it is `needs_human` meanwhile)
+    #[serde(default)]
+    pub split_request: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -306,6 +312,7 @@ impl State {
                 dynamic_cap: 1,
                 design_requests: 0,
                 plan_requests: 0,
+                split_requests: 0,
             },
             tasks: BTreeMap::new(),
             integration_head: String::new(),
@@ -364,6 +371,7 @@ impl TaskState {
             hard_edges: 0,
             class_counts: BTreeMap::new(),
             last_failure: None,
+            split_request: None,
         }
     }
 

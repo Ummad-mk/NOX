@@ -32,7 +32,7 @@ fn two_ranked_backends(p: &Proj, weak: serde_json::Value, strong: serde_json::Va
         format!(
             "[executor]\ndefault_timeout_s = 30\n\n[parallel]\nmax_parallel_agents = 2\n\
              max_parallel_checks = 2\nmin_free_ram_mb = 0\nbackoff_s = [0]\n\n\
-             [verification]\nallowed_programs = [\"sh\"]\n\n\
+             [limits]\nmax_split_depth = 0\n\n[verification]\nallowed_programs = [\"sh\"]\n\n\
              [[agents.backends]]\nid = \"weak\"\nprofile = \"custom\"\ncommand = [{mock:?}, \"--script\", {:?}]\nrank = 1\nslots = 2\n\n\
              [[agents.backends]]\nid = \"strong\"\nprofile = \"custom\"\ncommand = [{mock:?}, \"--script\", {:?}]\nrank = 2\nslots = 1\ndefault_level = 5\n",
             a.display().to_string(),

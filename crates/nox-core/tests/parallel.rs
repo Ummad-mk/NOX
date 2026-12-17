@@ -1175,7 +1175,7 @@ fn conflict_policy_requeues_then_hard_edge_then_needs_human() {
 }
 
 #[test]
-fn ladder_for_task_acts_on_r3_and_skips_what_the_runtime_cannot_do_yet() {
+fn ladder_for_task_acts_on_r3_and_r4_and_skips_replan_until_it_exists() {
     use nox_core::ladder::for_task;
     use nox_core::state::CoreConfig;
     let cfg = CoreConfig {
@@ -1209,9 +1209,15 @@ fn ladder_for_task_acts_on_r3_and_skips_what_the_runtime_cannot_do_yet() {
     let (_, to, change) = for_task(&t, FailureClass::ContextMissing, "m", &cfg).unwrap();
     assert_eq!(to, 3);
     assert_eq!(change["context"], "wide");
-    // too large wants R4 (split): not possible yet, and nothing is stronger → R7
+    // too large is R4 (split); a task split twice already (`T1.1.1`) cannot be split again, and
+    // nothing is stronger → R7
+    let (_, to, change) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
+    assert_eq!(to, 4);
+    assert_eq!(change["split"], true);
+    t.id = "T1.1.1".into();
     let (_, to, _) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
     assert_eq!(to, 7);
+    t.id = "T1".into();
     // the attempt cap is R7
     t.attempts_counted = 3;
     let (_, to, _) = for_task(&t, FailureClass::TestAssert, "z", &cfg).unwrap();
@@ -1231,7 +1237,11 @@ fn endpoint(rank: u32, default_level: u8, kinds: &[&str]) -> nox_core::state::En
 fn r5_moves_a_task_to_the_next_stronger_endpoint_that_accepts_its_kind() {
     use nox_core::ladder::{for_task, stronger_endpoint};
     use nox_core::state::CoreConfig;
-    let mut cfg = CoreConfig::default();
+    // splitting is off, so TIMEOUT's R4 is skipped and R5 comes next
+    let mut cfg = CoreConfig {
+        max_split_depth: 0,
+        ..CoreConfig::default()
+    };
     cfg.endpoints.insert("weak".into(), endpoint(1, 0, &[]));
     cfg.endpoints.insert("mid".into(), endpoint(2, 5, &[]));
     cfg.endpoints
@@ -1242,7 +1252,7 @@ fn r5_moves_a_task_to_the_next_stronger_endpoint_that_accepts_its_kind() {
     t.level = 3;
     // the lowest rank above the current one, skipping an endpoint that refuses implement tasks
     assert_eq!(stronger_endpoint(&t, &cfg).map(|(id, _)| id), Some("mid"));
-    // TIMEOUT twice: R1 once, then R4 (cannot split) → R5
+    // TIMEOUT twice: R1 once, then R4 (off) → R5
     t.class_counts.insert("TIMEOUT".into(), 1);
     t.attempts_counted = 1;
     let (_, to, change) = for_task(&t, FailureClass::Timeout, "t", &cfg).unwrap();

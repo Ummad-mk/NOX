@@ -185,7 +185,8 @@ impl Store {
         let rows = stmt.query_map(params![run_id], |r| {
             Ok(TaskRow {
                 task_id: r.get(0)?,
-                title: r.get(1)?,
+                // seeded runs have execution rows with no planning columns yet
+                title: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 kind: r.get(2)?,
                 status: r.get(3)?,
                 card_artifact: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
@@ -193,6 +194,91 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// A split (ladder R4): rows for the children, the parent `superseded`, and whatever depended
+    /// on or conflicted with the parent now pointing at the children.
+    /// `card_artifacts[i]` is the artifact hash of `children[i]`.
+    pub fn record_split(
+        &mut self,
+        run_id: i64,
+        parent: &str,
+        children: &[nox_protocol::TaskCard],
+        card_artifacts: &[String],
+        updated_seq: u64,
+    ) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        let group: Option<String> = tx
+            .query_row(
+                "SELECT group_id FROM tasks WHERE run_id=?1 AND task_id=?2",
+                params![run_id, parent],
+                |r| r.get(0),
+            )
+            .ok();
+        for (i, c) in children.iter().enumerate() {
+            let kind = serde_json::to_value(c.kind)?
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let status = if c.depends_on.is_empty() {
+                "ready"
+            } else {
+                "pending"
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO tasks(run_id, task_id, title, kind, status, card_artifact, group_id, updated_seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    run_id,
+                    c.id,
+                    c.title,
+                    kind,
+                    status,
+                    card_artifacts.get(i),
+                    group,
+                    updated_seq as i64
+                ],
+            )?;
+            for d in &c.depends_on {
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, 'depends_on')",
+                    params![run_id, c.id, d],
+                )?;
+            }
+            for o in &c.conflicts_with {
+                tx.execute(
+                    "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, 'conflicts_with')",
+                    params![run_id, c.id, o],
+                )?;
+            }
+        }
+        for kind in ["depends_on", "conflicts_with"] {
+            let from: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT task_id FROM task_edges WHERE run_id=?1 AND other_id=?2 AND kind=?3",
+                )?;
+                let rows = stmt.query_map(params![run_id, parent, kind], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            tx.execute(
+                "DELETE FROM task_edges WHERE run_id=?1 AND other_id=?2 AND kind=?3",
+                params![run_id, parent, kind],
+            )?;
+            for t in from {
+                for c in children {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO task_edges(run_id, task_id, other_id, kind) VALUES (?1, ?2, ?3, ?4)",
+                        params![run_id, t, c.id, kind],
+                    )?;
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE tasks SET status='superseded', updated_seq=?3 WHERE run_id=?1 AND task_id=?2",
+            params![run_id, parent, updated_seq as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Upsert a task's execution columns (seeded runs have no planning row yet).

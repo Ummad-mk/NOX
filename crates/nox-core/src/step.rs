@@ -95,6 +95,21 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 out.push(call_planner(&s, PlannerKind::Decompose));
             }
         }
+        // a split request is about one task; the run goes on without it
+        EventPayload::PlanRequested {
+            planner_kind: PlannerKind::Split,
+            request_id,
+            ..
+        } => {
+            s.run.split_requests += 1;
+            if let Some(t) = task_mut(&mut s, event) {
+                t.split_request = Some(request_id.clone());
+                if !t.status.is_terminal() {
+                    t.status = TaskStatus::NeedsHuman;
+                }
+            }
+            schedule::propagate_blocked(&mut s);
+        }
         EventPayload::PlanRequested { .. } => {
             s.run.status = RunStatus::Decomposing;
             s.run.plan_requests += 1;
@@ -180,6 +195,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                             // failure straight back to needs_human
                             t.class_counts.clear();
                             t.conflict_requeues = 0;
+                            t.split_request = None;
                             reset = true;
                         }
                     }
@@ -551,17 +567,41 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             }
             schedule::propagate_blocked(&mut s);
         }
+        // ladder R4 applied: the children (`TaskCreated{parent}` came first) take the parent's
+        // place; whatever depended on it or conflicted with it now refers to all of them
         EventPayload::TaskSplit { children, .. } => {
-            if let Some(id) = event.task_id.clone() {
-                if let Some(t) = s.tasks.get_mut(&id) {
+            if let Some(parent) = event.task_id.clone() {
+                if let Some(t) = s.tasks.get_mut(&parent) {
                     t.status = TaskStatus::Superseded;
+                    t.split_request = None;
+                    t.locks_held.clear();
+                    t.granted = false;
                 }
                 for c in children {
                     s.tasks
                         .entry(c.clone())
                         .or_insert_with(|| TaskState::new(c, TaskKind::Implement, "", 1, vec![]));
                 }
+                let swap = |list: &mut Vec<String>| {
+                    if let Some(i) = list.iter().position(|x| x == &parent) {
+                        list.remove(i);
+                        for c in children.iter().rev() {
+                            if !list.contains(c) {
+                                list.insert(i, c.clone());
+                            }
+                        }
+                    }
+                };
+                for t in s.tasks.values_mut() {
+                    if children.contains(&t.id) || t.id == parent {
+                        continue;
+                    }
+                    swap(&mut t.depends_on);
+                    swap(&mut t.conflicts_with);
+                }
+                s.counters.tasks_total = s.tasks.len() as u32;
                 schedule::propagate_blocked(&mut s);
+                schedule::promote_ready(&mut s);
             }
         }
         EventPayload::EdgeAdded {
@@ -882,6 +922,15 @@ pub fn next_request_id(s: &State, kind: PlannerKind) -> String {
         _ => ("other", 0),
     };
     format!("R{}-{name}-{}", s.run.run_id, n + 1)
+}
+
+/// `R<run>-split-<task>-<n>`: the id of the next split request, for `task_id`.
+pub fn next_split_request_id(s: &State, task_id: &str) -> String {
+    format!(
+        "R{}-split-{task_id}-{}",
+        s.run.run_id,
+        s.run.split_requests + 1
+    )
 }
 
 fn call_planner(s: &State, kind: PlannerKind) -> Command {

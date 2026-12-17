@@ -36,15 +36,46 @@ pub fn seed_run_designed(
     let artifacts =
         nox_store::ArtifactStore::new(root.join(".nox/artifacts")).map_err(|e| e.to_string())?;
     let put = |v: serde_json::Value| artifacts.put(v.to_string().as_bytes(), "json").ok();
-    let stubs: Vec<_> = stubs
-        .iter()
-        .map(|p| serde_json::json!({ "path": p }))
-        .collect();
-    let design = put(serde_json::json!({
-        "acceptance": acceptance,
-        "contracts": contracts,
-        "stubs": stubs,
-    }));
+    // a whole design, so the planner paths (split, replan) can load it like a real one
+    let design = Design {
+        design_version: 1,
+        summary: "seeded".into(),
+        constraints: vec![],
+        tech: Tech {
+            language: TechLanguage::Other,
+            framework: None,
+            database: None,
+            libraries: vec![],
+            package_manager: PackageManager::None,
+            test_runner: vec![],
+            lint_commands: vec![],
+            typecheck_commands: vec![],
+            build_commands: vec![],
+            impacted_test_argv: None,
+        },
+        components: vec![],
+        layout: vec![],
+        stubs: stubs
+            .iter()
+            .map(|p| Stub {
+                path: p.to_string(),
+                content: String::new(),
+            })
+            .collect(),
+        test_files: vec![],
+        contracts: contracts.to_vec(),
+        conventions: Conventions {
+            naming: "snake_case".into(),
+            errors: "raise".into(),
+            dates: "ISO 8601".into(),
+            logging: "none".into(),
+            imports: "absolute".into(),
+            other: vec![],
+        },
+        acceptance: acceptance.to_vec(),
+        risks: vec![],
+    };
+    let design = put(serde_json::to_value(&design).map_err(|e| e.to_string())?);
     let plan_json = put(serde_json::to_value(plan).map_err(|e| e.to_string())?);
     let run_id = store.max_run_id().map_err(|e| e.to_string())? + 1;
     let b = provision_branch(root, run_id, "HEAD").map_err(|e| e.to_string())?;
