@@ -2,7 +2,7 @@
 
 Branch: `phase-5-a` (cut from `phase-4a`). Spec: [SPEC.md](SPEC.md) Phase 8 + related 2.11.3 / 2.14. Plan: 13 sub-phases, one commit each (`phase-5a.N: …`), push only when CI is green; finished sub-phases reach `main` through pull requests.
 
-**As of 2026-12-13:** **5a.1–5a.10** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9, #34 for 5a.10). **5a.11a** (R3 + R5, PR #35) is merged; **5a.11b** (R4) is built and in review; **5a.11c**, **5a.12** and **5a.13** are not started.
+**As of 2026-12-13:** **5a.1–5a.10** (5a.8 half: check cache and `shared_env`; impacted checks wait for Phase 5) are merged into `main` (PR #5 for 5a.6, #27 for 5a.7, #32 for 5a.8, #33 for 5a.9, #34 for 5a.10). **5a.11a** (R3 + R5, PR #35) is merged; **5a.11b** (R4, PR #36) is merged; **5a.11c**, **5a.12** and **5a.13** are not started.
 
 ---
 
@@ -59,10 +59,11 @@ Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c**
 - **Done (5a.11a):** R3: after a failure that showed missing context (`CONTEXT_MISSING`: the missing module is a project file) every later attempt gets a "Wider context" block: the files the failure names, the files its dependencies wrote, the interfaces it depends on and the ones its dependents rely on
 - **Done (5a.11a, merged as PR #35):** until R4 and R6 exist the ladder skips them, so TASK_TOO_LARGE and repeated identical failures go to R5, or to `needs_human` when nothing is stronger
 - **Done (5a.11a):** tests: three identical failures on the weak backend escalate to the strong one (R1, R2, R5); the same failures with one backend need a human; the routing floor; a missing module gets the wide context; the reducer and the pure ladder
-- **Done (5a.11b):** R4: a task that needs a split (TASK_TOO_LARGE, a second TIMEOUT or OOM, three identical failures) is parked as `needs_human` with a split prompt in `.nox/prompts/R<run>-split-<task>-<n>.md`; the run goes on with the rest and ends with exit 4. The planner's reply (`{"children": [...]}`, ids `T7.1`, `T7.2`) goes in with `nox plan --reply <file>`, then `nox resume`
+- **Done (5a.11b, merged as PR #36):** R4: a task that needs a split (TASK_TOO_LARGE, a second TIMEOUT or OOM, three identical failures) is parked as `needs_human` with a split prompt in `.nox/prompts/R<run>-split-<task>-<n>.md`; the run goes on with the rest and ends with exit 4. The planner's reply (`{"children": [...]}`, ids `T7.1`, `T7.2`) goes in with `nox plan --reply <file>`, then `nox resume`
 - **Done (5a.11b):** the reply is checked against split rules S1 to S6 (2 to 4 children, ids, write set inside the parent's and covering it, contracts from the parent, dependencies on siblings only) and the patched plan goes through the plan lint P1 to P11; an invalid reply gets a repair prompt like any planner reply
 - **Done (5a.11b):** the parent becomes `superseded`; whatever depended on it or conflicted with it now refers to all its children; `max_split_depth` is read from the id (`T7.1.1` is depth 2), and at that depth R4 is skipped (R5, else a human)
 - **Done (5a.11b):** tests: the pure split rules, the reducer, the reply parser and prompt, and scenarios with a canned reply (park, reply and resume with the dependent waiting for both children, invalid reply with repair, no JSON, retry)
+- **Done (5a.11b2, fix):** a split no longer wipes the run's groups, and the children replace the parent in its group, so group integration checks still run after a split
 - **Open (5a.11c):** R6 replan with a failure report, completed tasks frozen, `max_replans_per_run`, contract changes only after approval
 - **Open (Phase 7):** lessons in the wide context
 
@@ -98,7 +99,7 @@ Built in three parts, one PR each: **5a.11a** R3 + R5, **5a.11b** R4, **5a.11c**
 | 5a.8 Impacted checks / cache | Cache + shared_env done; impacted open (needs Phase 5) |
 | 5a.9 Checkpoint / bisect / S10 | Done (merged, PR #33) |
 | 5a.10 In-flight / O3 / frozen | Done (merged, PR #34) |
-| 5a.11 Ladder R3–R6 / S3 | R3 + R5 done (merged, PR #35); R4 done (built, in review); R6 remaining |
+| 5a.11 Ladder R3–R6 / S3 | R3 + R5 done (merged, PR #35); R4 done (merged, PR #36); R6 remaining |
 | 5a.12 Efficiency / bench | Remaining |
 | 5a.13 Example / nightly / live / docs | Remaining |
 

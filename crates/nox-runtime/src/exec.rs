@@ -187,8 +187,17 @@ pub fn load(
                 lint_errors,
                 ..
             } if lint_errors.is_empty() => {
-                if let Some(v) = json_of(parsed_artifact) {
-                    groups = serde_json::from_value(v["groups"].clone()).unwrap_or_default();
+                // only a plan carries groups: the answer to a split request must not wipe them
+                if let Some(g) = json_of(parsed_artifact).and_then(|v| {
+                    serde_json::from_value::<Vec<TaskGroup>>(v["groups"].clone()).ok()
+                }) {
+                    groups = g;
+                }
+            }
+            // a group is complete when all its tasks are done: the children replace the parent
+            EventPayload::TaskSplit { children, .. } => {
+                if let Some(parent) = &e.task_id {
+                    nox_core::split::swap_in_groups(&mut groups, parent, children);
                 }
             }
             EventPayload::MergeSucceeded { .. } => reset_last = false,

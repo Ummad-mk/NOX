@@ -4,7 +4,7 @@
 
 use crate::design::{LintError, Severity};
 use crate::globs::glob_match;
-use nox_protocol::{Plan, TaskCard};
+use nox_protocol::{Plan, TaskCard, TaskGroup};
 
 /// Bounds on a split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +173,21 @@ pub fn check(parent: &TaskCard, children: &[TaskCard], limits: &SplitLimits) -> 
         }
     }
     errs
+}
+
+/// The groups after `parent` was split: each group that listed it lists `children` instead, in its
+/// place. A group is complete when all its tasks are done, so a superseded parent must not stay.
+pub fn swap_in_groups(groups: &mut [TaskGroup], parent: &str, children: &[String]) {
+    for g in groups {
+        if let Some(i) = g.task_ids.iter().position(|t| t == parent) {
+            g.task_ids.remove(i);
+            for c in children.iter().rev() {
+                if !g.task_ids.contains(c) {
+                    g.task_ids.insert(i, c.clone());
+                }
+            }
+        }
+    }
 }
 
 /// `plan` with `parent` replaced by `children`: they take its place in its group, and whatever
@@ -370,6 +385,27 @@ mod tests {
             assert_eq!(k.conflicts_with, ["T9"]);
             assert_eq!(k.locks, ["port:8000"]);
         }
+    }
+
+    #[test]
+    fn swap_in_groups_puts_the_children_where_the_parent_was() {
+        let group = |id: &str, tasks: &[&str]| TaskGroup {
+            id: id.into(),
+            name: id.into(),
+            task_ids: tasks.iter().map(|s| s.to_string()).collect(),
+            integration_checks: vec![],
+        };
+        let mut groups = vec![group("G1", &["T1", "T3", "T4"]), group("G2", &["T5"])];
+        swap_in_groups(&mut groups, "T3", &["T3.1".to_string(), "T3.2".to_string()]);
+        assert_eq!(groups[0].task_ids, ["T1", "T3.1", "T3.2", "T4"]);
+        assert_eq!(
+            groups[1].task_ids,
+            ["T5"],
+            "a group without the parent is left alone"
+        );
+        // twice is harmless
+        swap_in_groups(&mut groups, "T3", &["T3.1".to_string(), "T3.2".to_string()]);
+        assert_eq!(groups[0].task_ids, ["T1", "T3.1", "T3.2", "T4"]);
     }
 
     #[test]
