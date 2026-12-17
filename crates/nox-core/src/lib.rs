@@ -14,6 +14,7 @@ pub mod invariants;
 pub mod ladder;
 pub mod ledger;
 pub mod plan;
+pub mod replan;
 pub mod schedule;
 pub mod split;
 pub mod state;

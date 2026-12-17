@@ -482,6 +482,14 @@ pub struct SplitReply {
     pub children: Vec<TaskCard>,
 }
 
+/// The planner's answer to a replan request (ladder R6, NOX spec 2.11.3): the tasks that take the
+/// place of everything not finished, and the groups that list them. Ids are new (`T<n>`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReplanReply {
+    pub tasks: Vec<TaskCard>,
+    pub groups: Vec<TaskGroup>,
+}
+
 // ---------------------------------------------------------------- events
 
 /// Event envelope (NOX spec 2.6). `seq` assigned by the store.
@@ -674,6 +682,10 @@ pub enum EventPayload {
     ReplanApplied {
         failure_report_artifact: Option<ids::Hash>,
         frozen_task_ids: Vec<ids::TaskId>,
+        /// the tasks the replan created (their `TaskCreated` came first); every other task that
+        /// is not frozen and not finished is superseded
+        #[serde(default)]
+        new_task_ids: Vec<ids::TaskId>,
     },
     MergeQueued {
         queue_position: u32,
@@ -1250,6 +1262,9 @@ pub fn task_card_schema() -> serde_json::Value {
 }
 pub fn split_schema() -> serde_json::Value {
     schema_for::<SplitReply>()
+}
+pub fn replan_schema() -> serde_json::Value {
+    schema_for::<ReplanReply>()
 }
 pub fn check_schema() -> serde_json::Value {
     schema_for::<Check>()

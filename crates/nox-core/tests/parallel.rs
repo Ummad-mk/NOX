@@ -1175,13 +1175,10 @@ fn conflict_policy_requeues_then_hard_edge_then_needs_human() {
 }
 
 #[test]
-fn ladder_for_task_acts_on_r3_and_r4_and_skips_replan_until_it_exists() {
+fn ladder_for_task_walks_r1_r2_r3_r4_and_ends_in_a_replan_or_a_human() {
     use nox_core::ladder::for_task;
-    use nox_core::state::CoreConfig;
-    let cfg = CoreConfig {
-        max_attempts_per_task: 4,
-        ..CoreConfig::default()
-    };
+    let mut cfg = State::new(1);
+    cfg.config.max_attempts_per_task = 4;
     let mut t = TaskState::new("T1", TaskKind::Implement, "c", 2, vec![]);
     t.level = 3;
     // non-counted classes never climb
@@ -1201,22 +1198,28 @@ fn ladder_for_task_acts_on_r3_and_r4_and_skips_replan_until_it_exists() {
     let (_, to, change) = for_task(&t, FailureClass::TestAssert, "a", &cfg).unwrap();
     assert_eq!(to, 2);
     assert_eq!(change["set_level"], 4);
-    // a second integration failure wants R6 (replan), which the runtime cannot do yet → R7
+    // a second integration failure asks for a replan (R6)
     t.class_counts.insert("INTEGRATION_FAILURE".into(), 1);
-    let (_, to, _) = for_task(&t, FailureClass::IntegrationFailure, "i", &cfg).unwrap();
-    assert_eq!(to, 7);
+    let (_, to, change) = for_task(&t, FailureClass::IntegrationFailure, "i", &cfg).unwrap();
+    assert_eq!(to, 6);
+    assert_eq!(change["replan"], true);
     // missing context is R3: the next attempt gets the wide context
     let (_, to, change) = for_task(&t, FailureClass::ContextMissing, "m", &cfg).unwrap();
     assert_eq!(to, 3);
     assert_eq!(change["context"], "wide");
-    // too large is R4 (split); a task split twice already (`T1.1.1`) cannot be split again, and
-    // nothing is stronger → R7
+    // too large is R4 (split); a task split twice already (`T1.1.1`) cannot be split again and
+    // nothing is stronger, so the run is replanned
     let (_, to, change) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
     assert_eq!(to, 4);
     assert_eq!(change["split"], true);
     t.id = "T1.1.1".into();
     let (_, to, _) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
+    assert_eq!(to, 6);
+    // ... unless a replan is already open: then a human
+    cfg.run.replan_open = Some("R1-replan-1".into());
+    let (_, to, _) = for_task(&t, FailureClass::TaskTooLarge, "l", &cfg).unwrap();
     assert_eq!(to, 7);
+    cfg.run.replan_open = None;
     t.id = "T1".into();
     // the attempt cap is R7
     t.attempts_counted = 3;
@@ -1236,22 +1239,29 @@ fn endpoint(rank: u32, default_level: u8, kinds: &[&str]) -> nox_core::state::En
 #[test]
 fn r5_moves_a_task_to_the_next_stronger_endpoint_that_accepts_its_kind() {
     use nox_core::ladder::{for_task, stronger_endpoint};
-    use nox_core::state::CoreConfig;
     // splitting is off, so TIMEOUT's R4 is skipped and R5 comes next
-    let mut cfg = CoreConfig {
-        max_split_depth: 0,
-        ..CoreConfig::default()
-    };
-    cfg.endpoints.insert("weak".into(), endpoint(1, 0, &[]));
-    cfg.endpoints.insert("mid".into(), endpoint(2, 5, &[]));
-    cfg.endpoints
+    let mut cfg = State::new(1);
+    cfg.config.max_split_depth = 0;
+    cfg.config
+        .endpoints
+        .insert("weak".into(), endpoint(1, 0, &[]));
+    cfg.config
+        .endpoints
+        .insert("mid".into(), endpoint(2, 5, &[]));
+    cfg.config
+        .endpoints
         .insert("docs-only".into(), endpoint(3, 0, &["docs"]));
-    cfg.endpoints.insert("strong".into(), endpoint(4, 0, &[]));
+    cfg.config
+        .endpoints
+        .insert("strong".into(), endpoint(4, 0, &[]));
     let mut t = TaskState::new("T1", TaskKind::Implement, "c", 2, vec![]);
     t.model_id = Some("weak".into());
     t.level = 3;
     // the lowest rank above the current one, skipping an endpoint that refuses implement tasks
-    assert_eq!(stronger_endpoint(&t, &cfg).map(|(id, _)| id), Some("mid"));
+    assert_eq!(
+        stronger_endpoint(&t, &cfg.config).map(|(id, _)| id),
+        Some("mid")
+    );
     // TIMEOUT twice: R1 once, then R4 (off) → R5
     t.class_counts.insert("TIMEOUT".into(), 1);
     t.attempts_counted = 1;
@@ -1260,14 +1270,14 @@ fn r5_moves_a_task_to_the_next_stronger_endpoint_that_accepts_its_kind() {
     assert_eq!(change["model"], "mid");
     assert_eq!(change["min_rank"], 2);
     assert_eq!(change["set_level"], 5, "the model's default level");
-    // from the top there is nothing above: R5 is skipped, R6 cannot run → R7
+    // from the top there is nothing above: R5 is skipped, and R6 (replan) is next
     t.model_id = Some("strong".into());
     let (_, to, _) = for_task(&t, FailureClass::Timeout, "t", &cfg).unwrap();
-    assert_eq!(to, 7);
+    assert_eq!(to, 6);
     // a task that was already moved up never falls back, whatever model_id says
     t.model_id = Some("weak".into());
     t.min_rank = 4;
-    assert!(stronger_endpoint(&t, &cfg).is_none());
+    assert!(stronger_endpoint(&t, &cfg.config).is_none());
 }
 
 #[test]

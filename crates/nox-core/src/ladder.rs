@@ -357,8 +357,9 @@ pub fn for_task(
     t: &crate::state::TaskState,
     class: FailureClass,
     signature: &str,
-    cfg: &crate::state::CoreConfig,
+    run_state: &crate::state::State,
 ) -> Option<(u8, u8, serde_json::Value)> {
+    let cfg = &run_state.config;
     if matches!(
         class,
         FailureClass::Infra | FailureClass::Env | FailureClass::Flaky
@@ -383,6 +384,7 @@ pub fn for_task(
         oom_used_r1: n("OOM") > 0,
         // `T7.1.1` has been split twice: the id carries the depth
         split_depth: crate::split::depth_of(&t.id),
+        replans_used: run_state.run.replans_used,
         current_model_rank: current_rank,
         max_model_rank: cfg
             .endpoints
@@ -399,8 +401,8 @@ pub fn for_task(
         max_split_depth: cfg.max_split_depth,
         max_replans_per_run: cfg.max_replans_per_run,
         has_stronger_model: stronger.is_some(),
-        // R4 and R6 need the planner round trip, which the runtime does not have yet
-        no_replan: true,
+        // one replan is open at a time; the others wait or need a human
+        no_replan: run_state.run.replan_open.is_some(),
         ..Default::default()
     };
     let card = TaskCard {
@@ -444,6 +446,7 @@ pub fn for_task(
         }
         (Rung::R3, _) => change["context"] = "wide".into(),
         (Rung::R4, _) => change["split"] = true.into(),
+        (Rung::R6, _) => change["replan"] = true.into(),
         (Rung::R5, Some((id, e))) => {
             change["model"] = id.into();
             change["min_rank"] = e.rank.into();

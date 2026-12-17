@@ -7,6 +7,7 @@ fn main() {
         ("plan.schema.json", nox_protocol::plan_schema()),
         ("task_card.schema.json", nox_protocol::task_card_schema()),
         ("split.schema.json", nox_protocol::split_schema()),
+        ("replan.schema.json", nox_protocol::replan_schema()),
         ("check.schema.json", nox_protocol::check_schema()),
         ("event.schema.json", nox_protocol::event_schema()),
     ];

@@ -110,6 +110,25 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
             }
             schedule::propagate_blocked(&mut s);
         }
+        // a replan request stops new dispatch until it is answered (ladder R6)
+        EventPayload::PlanRequested {
+            planner_kind: PlannerKind::Replan,
+            request_id,
+            ..
+        } => {
+            s.run.replan_requests += 1;
+            s.run.replan_open = Some(request_id.clone());
+            if s.run.status == RunStatus::Running {
+                s.run.status = RunStatus::Decomposing;
+            }
+            if let Some(t) = task_mut(&mut s, event) {
+                t.replan_request = Some(request_id.clone());
+                if !t.status.is_terminal() {
+                    t.status = TaskStatus::NeedsHuman;
+                }
+            }
+            schedule::propagate_blocked(&mut s);
+        }
         EventPayload::PlanRequested { .. } => {
             s.run.status = RunStatus::Decomposing;
             s.run.plan_requests += 1;
@@ -181,7 +200,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                 UserCommandName::Reject => {}
                 UserCommandName::Retry => {
                     let mut reset = false;
-                    if let Some(t) = target.and_then(|id| s.tasks.get_mut(&id)) {
+                    if let Some(t) = target.as_ref().and_then(|id| s.tasks.get_mut(id)) {
                         if matches!(
                             t.status,
                             TaskStatus::NeedsHuman | TaskStatus::Blocked | TaskStatus::Abandoned
@@ -199,6 +218,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                             reset = true;
                         }
                     }
+                    cancel_replan_of(&mut s, target.as_deref());
                     schedule::propagate_blocked(&mut s);
                     schedule::promote_ready(&mut s);
                     // during final acceptance too: else a green final check finishes the run
@@ -210,6 +230,7 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
                     }
                 }
                 UserCommandName::Abandon => {
+                    cancel_replan_of(&mut s, target.as_deref());
                     if let Some(id) = target {
                         if let Some(t) = s.tasks.get_mut(&id) {
                             if !t.status.is_terminal() {
@@ -885,9 +906,32 @@ pub fn step(state: &State, event: &Event) -> (State, Vec<Command>) {
         EventPayload::ReplanRequested { .. } => {
             s.run.status = RunStatus::Decomposing;
         }
-        EventPayload::ReplanApplied { .. } => {
+        // the new tasks (`TaskCreated` came first) take the place of everything not finished and
+        // not frozen; the run is quiet, so none of those has work in flight
+        EventPayload::ReplanApplied {
+            frozen_task_ids,
+            new_task_ids,
+            ..
+        } => {
             s.run.replans_used += 1;
-            s.run.status = RunStatus::Running;
+            s.run.replan_open = None;
+            for t in s.tasks.values_mut() {
+                if !t.status.is_terminal()
+                    && !t.is_active()
+                    && !frozen_task_ids.contains(&t.id)
+                    && !new_task_ids.contains(&t.id)
+                {
+                    t.status = TaskStatus::Superseded;
+                    t.split_request = None;
+                    t.replan_request = None;
+                }
+            }
+            s.counters.tasks_total = s.tasks.len() as u32;
+            if s.run.status == RunStatus::Decomposing {
+                s.run.status = RunStatus::Running;
+            }
+            schedule::propagate_blocked(&mut s);
+            schedule::promote_ready(&mut s);
         }
         EventPayload::ContextBuilt { .. } => {}
         EventPayload::CheckStarted { .. } | EventPayload::CheckFinished { .. } => {}
@@ -922,6 +966,25 @@ pub fn next_request_id(s: &State, kind: PlannerKind) -> String {
         _ => ("other", 0),
     };
     format!("R{}-{name}-{}", s.run.run_id, n + 1)
+}
+
+/// `R<run>-replan-<n>`: the id of the next replan request.
+pub fn next_replan_request_id(s: &State) -> String {
+    format!("R{}-replan-{}", s.run.run_id, s.run.replan_requests + 1)
+}
+
+/// `nox retry` / `nox abandon` on the task that asked for a replan cancels the request, so a
+/// replan nobody answers never locks the run.
+fn cancel_replan_of(s: &mut State, task: Option<&str>) {
+    let Some(t) = task.and_then(|id| s.tasks.get_mut(id)) else {
+        return;
+    };
+    if t.replan_request.take().is_some() {
+        s.run.replan_open = None;
+        if s.run.status == RunStatus::Decomposing {
+            s.run.status = RunStatus::Running;
+        }
+    }
 }
 
 /// `R<run>-split-<task>-<n>`: the id of the next split request, for `task_id`.

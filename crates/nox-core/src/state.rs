@@ -68,6 +68,12 @@ pub struct RunState {
     /// split requests seen (request ids `R<run>-split-<task>-<n>`)
     #[serde(default)]
     pub split_requests: u32,
+    /// replan requests seen (request ids `R<run>-replan-<n>`)
+    #[serde(default)]
+    pub replan_requests: u32,
+    /// the open replan request: while it is, nothing new is dispatched (ladder R6)
+    #[serde(default)]
+    pub replan_open: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +133,9 @@ pub struct TaskState {
     /// ladder R4: the open split request this task waits for (it is `needs_human` meanwhile)
     #[serde(default)]
     pub split_request: Option<String>,
+    /// ladder R6: the open replan request this task triggered (it is `needs_human` meanwhile)
+    #[serde(default)]
+    pub replan_request: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,6 +322,8 @@ impl State {
                 design_requests: 0,
                 plan_requests: 0,
                 split_requests: 0,
+                replan_requests: 0,
+                replan_open: None,
             },
             tasks: BTreeMap::new(),
             integration_head: String::new(),
@@ -372,6 +383,7 @@ impl TaskState {
             class_counts: BTreeMap::new(),
             last_failure: None,
             split_request: None,
+            replan_request: None,
         }
     }
 

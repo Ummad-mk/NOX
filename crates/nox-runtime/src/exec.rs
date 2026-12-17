@@ -162,6 +162,8 @@ pub fn load(
     let mut contracts = Vec::new();
     let mut conventions = None;
     let mut groups = Vec::new();
+    // what each planner request asked for: a reply is read according to it
+    let mut request_kinds: BTreeMap<String, PlannerKind> = BTreeMap::new();
     let mut reset_last = false;
     let json_of = |h: &Option<String>| -> Option<serde_json::Value> {
         let bytes = artifacts?.get(h.as_ref()?).ok()?;
@@ -182,16 +184,41 @@ pub fn load(
                     conventions = Some(v["conventions"].clone()).filter(|c| !c.is_null());
                 }
             }
+            EventPayload::PlanRequested {
+                request_id,
+                planner_kind,
+                ..
+            } => {
+                request_kinds.insert(request_id.clone(), *planner_kind);
+            }
             EventPayload::PlanReceived {
+                request_id,
                 parsed_artifact,
                 lint_errors,
                 ..
             } if lint_errors.is_empty() => {
-                // only a plan carries groups: the answer to a split request must not wipe them
-                if let Some(g) = json_of(parsed_artifact).and_then(|v| {
+                // a plan sets the groups, a replan adds to them, a split answer has none (and
+                // must not wipe them)
+                let found = json_of(parsed_artifact).and_then(|v| {
                     serde_json::from_value::<Vec<TaskGroup>>(v["groups"].clone()).ok()
-                }) {
-                    groups = g;
+                });
+                match (request_kinds.get(request_id), found) {
+                    (Some(PlannerKind::Replan), Some(g)) => {
+                        nox_core::replan::add_groups(&mut groups, &g)
+                    }
+                    (Some(PlannerKind::Split), _) | (_, None) => {}
+                    (_, Some(g)) => groups = g,
+                }
+            }
+            // what a replan superseded is no longer waited for by its group
+            EventPayload::ReplanApplied { .. } => {
+                for g in &mut groups {
+                    g.task_ids.retain(|t| {
+                        state
+                            .tasks
+                            .get(t)
+                            .is_none_or(|t| t.status != TaskStatus::Superseded)
+                    });
                 }
             }
             // a group is complete when all its tasks are done: the children replace the parent
@@ -527,7 +554,7 @@ impl Engine<'_> {
         } = &events[i]
         {
             if let Some((from, to, change)) =
-                nox_core::ladder::for_task(t, *class, signature, &self.state.config)
+                nox_core::ladder::for_task(t, *class, signature, &self.state)
             {
                 events.insert(
                     i + 1,
@@ -537,19 +564,117 @@ impl Engine<'_> {
                         change,
                     },
                 );
-                // R4: ask the planner to split the task; the task waits for the reply
-                if to == 4 {
-                    if let EventPayload::FailureClassified {
-                        evidence_excerpt, ..
-                    } = &events[i]
+                // R4 and R6: ask the planner; the task waits for the reply
+                if let EventPayload::FailureClassified {
+                    evidence_excerpt, ..
+                } = &events[i]
+                {
+                    for (k, request) in self
+                        .planner_requests(task_id, to, evidence_excerpt)
+                        .into_iter()
+                        .enumerate()
                     {
-                        let request = self.split_request(task_id, evidence_excerpt);
-                        events.insert(i + 2, request);
+                        events.insert(i + 2 + k, request);
                     }
                 }
             }
         }
         events
+    }
+
+    /// What the ladder step to rung `to` asks of the planner: a split (R4) or a replan (R6), as
+    /// the events that park the task; nothing for the other rungs.
+    fn planner_requests(&self, task_id: &str, to: u8, failure: &str) -> Vec<EventPayload> {
+        match to {
+            4 => vec![self.split_request(task_id, failure)],
+            6 => {
+                let frozen: Vec<String> = self
+                    .state
+                    .tasks
+                    .values()
+                    .filter(|t| t.status == TaskStatus::Done)
+                    .map(|t| t.id.clone())
+                    .collect();
+                vec![
+                    EventPayload::ReplanRequested {
+                        failure_report_artifact: None,
+                        frozen_task_ids: frozen,
+                    },
+                    EventPayload::PlanRequested {
+                        request_id: nox_core::step::next_replan_request_id(&self.state),
+                        prompt_artifact: None,
+                        planner_kind: PlannerKind::Replan,
+                        prompt_version: Some(nox_intel::planner::REPLAN_TEMPLATE_VERSION.into()),
+                    },
+                ]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// The prompt of the open replan request, written once the run is quiet (so it shows the
+    /// final state) to `.nox/prompts/<request_id>.md`; returns its path.
+    fn write_replan_prompt(&self) -> Option<std::path::PathBuf> {
+        let request_id = self.state.run.replan_open.clone()?;
+        let trigger = self
+            .state
+            .tasks
+            .values()
+            .find(|t| t.replan_request.as_deref() == Some(request_id.as_str()))?;
+        let tail = |s: &str| -> String {
+            let n = s.chars().count();
+            s.chars().skip(n.saturating_sub(600)).collect()
+        };
+        let stuck: Vec<serde_json::Value> = self
+            .state
+            .tasks
+            .values()
+            .filter(|t| matches!(t.status, TaskStatus::NeedsHuman | TaskStatus::Blocked))
+            .map(|t| {
+                json!({
+                    "task_id": t.id,
+                    "status": t.status,
+                    "last_failure": t.last_failure.as_ref().map(|(c, e)| json!({"class": c, "evidence": tail(e)})),
+                })
+            })
+            .collect();
+        let report = json!({
+            "request_id": request_id,
+            "trigger": trigger.id,
+            "stuck_tasks": stuck,
+            "replans_used": self.state.run.replans_used,
+            "max_replans_per_run": self.state.config.max_replans_per_run,
+        });
+        let finished: Vec<serde_json::Value> = self
+            .state
+            .tasks
+            .values()
+            .filter(|t| t.status == TaskStatus::Done)
+            .filter_map(|t| self.cards.get(&t.id))
+            .map(|c| json!({"id": c.id, "title": c.title, "files_write": c.files_write, "contracts": c.contracts}))
+            .collect();
+        let replace: Vec<TaskCard> = self
+            .state
+            .tasks
+            .values()
+            .filter(|t| !t.status.is_terminal())
+            .filter_map(|t| self.cards.get(&t.id).cloned())
+            .collect();
+        let first_id =
+            nox_core::replan::next_id_number(self.state.tasks.keys().map(String::as_str));
+        let text = nox_intel::planner::render_replan_prompt(
+            &report,
+            &json!(finished),
+            &replace,
+            self.conventions.as_ref(),
+            &self.contracts,
+            first_id,
+            self.state.config.max_tasks,
+            &self.state.config.allowed_programs,
+        );
+        let path = nox_intel::planner::prompt_path(&self.root, &request_id);
+        atomic_write(&path, text.as_bytes()).ok()?;
+        Some(path)
     }
 
     /// The `PlanRequested{split}` event for `task_id`, with its prompt written to
@@ -698,6 +823,14 @@ impl Engine<'_> {
                         .map(|n| format!(" ({n})"))
                         .unwrap_or_default()
                 ),
+            ),
+            EventPayload::PlanRequested {
+                request_id,
+                planner_kind: PlannerKind::Replan,
+                ..
+            } => self.line(
+                json!({"type":"replan_asked","task_id":task,"request_id":request_id}),
+                format!("  {task} needs a replan: nothing new is dispatched until it is answered"),
             ),
             EventPayload::PlanRequested {
                 request_id,
@@ -1033,12 +1166,7 @@ impl Engine<'_> {
             },
         )];
         let ladder = self.state.tasks.get(&c.task_id).and_then(|t| {
-            nox_core::ladder::for_task(
-                t,
-                FailureClass::IntegrationFailure,
-                &sig,
-                &self.state.config,
-            )
+            nox_core::ladder::for_task(t, FailureClass::IntegrationFailure, &sig, &self.state)
         });
         batch.push((Some(c.task_id.clone()), None, evidence));
         if let Some((from, to_rung, change)) = ladder {
@@ -1051,6 +1179,9 @@ impl Engine<'_> {
                     change,
                 },
             ));
+            for request in self.planner_requests(&c.task_id, to_rung, &c.evidence) {
+                batch.push((Some(c.task_id.clone()), None, request));
+            }
         }
         let cmds = self.emit(batch);
         if let Some(tx) = &self.merge_tx {
@@ -1827,6 +1958,25 @@ impl Engine<'_> {
                 RunStatus::Paused if idle && self.interrupted => return EX_INTERRUPTED,
                 RunStatus::Paused if idle && self.human_stop.is_some() => return EX_UNRESOLVED,
                 RunStatus::Paused if idle => return EX_WAITING,
+                // a replan was asked for and nothing is in flight any more: write what the planner
+                // needs and stop until `nox plan --reply` answers it
+                RunStatus::Decomposing if idle && self.state.run.replan_open.is_some() => {
+                    let request = self.state.run.replan_open.clone().unwrap_or_default();
+                    let path = self.write_replan_prompt();
+                    let shown = path.map(|p| p.display().to_string()).unwrap_or_else(|| {
+                        nox_intel::planner::prompt_path(&self.root, &request)
+                            .display()
+                            .to_string()
+                    });
+                    self.line(
+                        json!({"type":"replan_requested","request_id":request,"prompt":shown}),
+                        format!("replan {request}: paste {shown} into your AI chat, then `nox plan --reply <file>` and `nox resume`"),
+                    );
+                    self.human_stop = Some(format!(
+                        "a replan waits for the planner: paste {shown} into your AI chat, then `nox plan --reply <file>` and `nox resume` (or `nox retry <task>` to cancel it)"
+                    ));
+                    return EX_UNRESOLVED;
+                }
                 RunStatus::Running if idle => {
                     if schedule::stuck(&self.state) {
                         return EX_UNRESOLVED;
@@ -2403,7 +2553,7 @@ pub fn tasks(root: &Path) -> Report {
     for t in ts {
         let backend = t.model_id.clone().unwrap_or_else(|| "-".into());
         lines.push(Line::new(
-            json!({"type":"task","task_id":t.id,"status":t.status,"attempts_counted":t.attempts_counted,"attempts_total":t.attempts_total,"backend":t.model_id,"depends_on":t.depends_on,"locks":t.locks,"split_request":t.split_request}),
+            json!({"type":"task","task_id":t.id,"status":t.status,"attempts_counted":t.attempts_counted,"attempts_total":t.attempts_total,"backend":t.model_id,"depends_on":t.depends_on,"locks":t.locks,"split_request":t.split_request,"replan_request":t.replan_request}),
             format!(
                 "{:<8} {:<12} {:>3}/{:<4} {:<14} {}{}",
                 t.id,
@@ -2414,6 +2564,8 @@ pub fn tasks(root: &Path) -> Report {
                 t.depends_on.join(","),
                 if t.split_request.is_some() {
                     "  (waits for a split reply)"
+                } else if t.replan_request.is_some() {
+                    "  (asked for a replan)"
                 } else {
                     ""
                 }
@@ -2721,6 +2873,10 @@ pub fn explain(root: &Path, task: &str) -> Report {
         .map(|d| format!("{d} ({})", enum_str(&state.tasks[d].status)))
         .collect();
     let advice = match (&t.split_request, t.status) {
+        (None, _) if t.replan_request.is_some() => format!(
+            "asked for a replan: paste {} into your AI chat, then `nox plan --reply <file>` and `nox resume` (or `nox retry {task}` to cancel it)",
+            nox_intel::planner::prompt_path(root, t.replan_request.as_deref().unwrap_or_default()).display()
+        ),
         (Some(request), _) => format!(
             "waits for a split: paste {} into your AI chat, then `nox plan --reply <file>` and `nox resume` (or `nox retry {task}` to try it again unsplit)",
             nox_intel::planner::prompt_path(root, request).display()
@@ -2728,7 +2884,9 @@ pub fn explain(root: &Path, task: &str) -> Report {
         (None, TaskStatus::NeedsHuman) => format!(
             "needs a human: fix the cause (see the last failure), then `nox retry {task}`, or `nox abandon {task}`"
         ),
-        (None, TaskStatus::Superseded) => "split into smaller tasks (its dependents wait for them)".into(),
+        (None, TaskStatus::Superseded) => {
+            "replaced: split into smaller tasks or swapped out by a replan".into()
+        }
         (None, _) => match t.status {
             TaskStatus::Blocked => format!("blocked by {}; fix or abandon those first", blockers.join(", ")),
             TaskStatus::Pending if !blockers.is_empty() => format!("waiting for {}", blockers.join(", ")),

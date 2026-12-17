@@ -565,9 +565,14 @@ impl Run {
             .rev()
             .find_map(|e| match (&e.payload, kind) {
                 (EventPayload::DesignRequested { request_id, .. }, PlannerKind::Design)
-                | (EventPayload::PlanRequested { request_id, .. }, PlannerKind::Decompose) => {
-                    Some((request_id.clone(), kind))
-                }
+                | (
+                    EventPayload::PlanRequested {
+                        request_id,
+                        planner_kind: PlannerKind::Decompose,
+                        ..
+                    },
+                    PlannerKind::Decompose,
+                ) => Some((request_id.clone(), kind)),
                 _ => None,
             })
     }
@@ -819,6 +824,11 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
                 ),
             ));
         }
+        // the run waits for a replan (ladder R6): an earlier, answered decompose request is not
+        // the open one, whatever the run status says
+        if run.state.run.replan_open.is_some() {
+            return replan_reply(&mut p, &mut run, &reply, lines);
+        }
         // a task of a running plan waits for a split (ladder R4): the reply names it by child id
         if run.open_request().is_none()
             && run.state.tasks.values().any(|t| t.split_request.is_some())
@@ -1017,6 +1027,155 @@ pub fn plan_reply(root: &Path, reply_file: &Path) -> Report {
 enum Either {
     Design(Box<Design>),
     Plan(Plan),
+}
+
+/// Answer to the open replan request (ladder R6): the new tasks take the place of everything not
+/// finished. The run must be quiet (nothing in flight), which it is once `nox run` has stopped.
+fn replan_reply(p: &mut Project, run: &mut Run, reply: &str, mut lines: Vec<Line>) -> R<Report> {
+    use std::collections::BTreeSet;
+    let request_id = run.state.run.replan_open.clone().unwrap_or_default();
+    if run.state.tasks.values().any(|t| t.is_active()) {
+        return Err(Report::error(
+            EX_USAGE,
+            "REPLAN_NOT_QUIET",
+            "attempts are still in flight: let `nox run` finish or `nox resume` it, then answer the replan",
+        ));
+    }
+    let raw = p.put_artifact(reply.as_bytes(), "planner_reply")?;
+    let design = p.approved_design(run)?;
+    let cards = p.task_cards(run);
+    let plan = p.current_plan(run, &cards)?;
+    let frozen: BTreeSet<String> = run
+        .state
+        .tasks
+        .values()
+        .filter(|t| t.status == TaskStatus::Done)
+        .map(|t| t.id.clone())
+        .collect();
+    let existing: BTreeSet<String> = run.state.tasks.keys().cloned().collect();
+    let parsed = planner::parse_replan_reply(
+        reply,
+        &plan,
+        &frozen,
+        &existing,
+        &design,
+        &p.lint_config(),
+        p.allowed_programs(),
+    );
+    match parsed {
+        Parsed::Invalid { json, errors } => {
+            p.emit1(
+                run,
+                EventPayload::PlanReceived {
+                    request_id: request_id.clone(),
+                    raw_artifact: Some(raw),
+                    parsed_artifact: None,
+                    lint_errors: lint_json(&errors),
+                },
+            )?;
+            let round = run.invalid_replies(&request_id);
+            let max = p.config.planner.max_repair_rounds;
+            if round > max {
+                // the run stays `decomposing`: `nox retry` / `nox abandon` on the task that asked
+                // cancels the replan
+                p.sync_run_row(run)?;
+                lines.push(Line::new(
+                    json!({"type":"needs_human","run_id":run.id,"request_id":request_id,"errors":lint_json(&errors)}),
+                    format!("reply for {request_id} is still invalid after {max} repair round(s); `nox retry <task>` or `nox abandon <task>` on the task that asked cancels the replan. Errors:"),
+                ));
+                lines.extend(error_lines(&errors));
+                return Ok(Report::new(EX_UNRESOLVED, lines));
+            }
+            let text = planner::repair_prompt(&request_id, json.as_ref(), &errors, round);
+            let path = planner::repair_path(&p.root, &request_id, round);
+            atomic_write(&path, text.as_bytes()).map_err(io_err)?;
+            p.sync_run_row(run)?;
+            lines.push(Line::new(
+                json!({"type":"reply_invalid","run_id":run.id,"request_id":request_id,"round":round,"max_rounds":max,"errors":lint_json(&errors)}),
+                format!("reply for {request_id} is invalid (repair round {round} of {max}):"),
+            ));
+            lines.extend(error_lines(&errors));
+            lines.push(Line::new(
+                json!({"type":"prompt_written","run_id":run.id,"request_id":request_id,"kind":"repair","path":path.display().to_string(),"instruction":planner::MANUAL_PASTE_INSTRUCTION}),
+                format!("repair prompt written: {}\n{}", path.display(), planner::MANUAL_PASTE_INSTRUCTION),
+            ));
+            Ok(Report::new(EX_VALIDATION, lines))
+        }
+        Parsed::Valid {
+            value: reply_tasks,
+            json,
+            warnings,
+        } => {
+            let patch = p.put_artifact(
+                &serde_json::to_vec_pretty(&json).expect("json serializes"),
+                "replan_patch",
+            )?;
+            let new_ids: Vec<String> = reply_tasks.tasks.iter().map(|t| t.id.clone()).collect();
+            // what the reducer supersedes: unfinished, not frozen, not new (the run is quiet)
+            let superseded: Vec<String> = run
+                .state
+                .tasks
+                .values()
+                .filter(|t| !t.status.is_terminal() && !frozen.contains(&t.id))
+                .map(|t| t.id.clone())
+                .collect();
+            let mut batch = vec![(
+                None,
+                EventPayload::PlanReceived {
+                    request_id: request_id.clone(),
+                    raw_artifact: Some(raw),
+                    parsed_artifact: Some(patch),
+                    lint_errors: vec![],
+                },
+            )];
+            let mut hashes = Vec::new();
+            for c in &reply_tasks.tasks {
+                let bytes = serde_json::to_vec_pretty(c).expect("card serializes");
+                let h = p.put_artifact(&bytes, "task_card")?;
+                batch.push((
+                    Some(c.id.clone()),
+                    EventPayload::TaskCreated {
+                        card_artifact: Some(h.clone()),
+                        parent: None,
+                        card: Some(Box::new(c.clone())),
+                        group_id: nox_core::replan::group_of(&reply_tasks, &c.id).map(String::from),
+                    },
+                ));
+                hashes.push(h);
+            }
+            batch.push((
+                None,
+                EventPayload::ReplanApplied {
+                    failure_report_artifact: None,
+                    frozen_task_ids: frozen.iter().cloned().collect(),
+                    new_task_ids: new_ids.clone(),
+                },
+            ));
+            p.emit(run, batch)?;
+            let seq = run.events.last().map(|e| e.seq).unwrap_or(0);
+            p.store
+                .record_replan(
+                    run.id,
+                    &superseded,
+                    &reply_tasks.tasks,
+                    &hashes,
+                    &|id| nox_core::replan::group_of(&reply_tasks, id).map(String::from),
+                    seq,
+                )
+                .map_err(store_err)?;
+            p.sync_run_row(run)?;
+            lines.push(Line::new(
+                json!({"type":"replan_accepted","run_id":run.id,"superseded":superseded,"new":new_ids}),
+                format!(
+                    "replan applied: {} replaced by {}. Continue with `nox resume`",
+                    if superseded.is_empty() { "nothing".to_string() } else { superseded.join(", ") },
+                    new_ids.join(", ")
+                ),
+            ));
+            lines.extend(warning_lines(&warnings));
+            Ok(Report::new(EX_OK, lines))
+        }
+    }
 }
 
 /// Answer to an open split request (ladder R4). The reply names its task by the children's ids

@@ -20,6 +20,7 @@ fn schemas_match_committed() {
     check("plan.schema.json", nox_protocol::plan_schema());
     check("task_card.schema.json", nox_protocol::task_card_schema());
     check("split.schema.json", nox_protocol::split_schema());
+    check("replan.schema.json", nox_protocol::replan_schema());
     check("check.schema.json", nox_protocol::check_schema());
     check("event.schema.json", nox_protocol::event_schema());
 }
